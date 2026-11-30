@@ -6,6 +6,7 @@
 <title>{{ title }}{% if items %} ({{ items|length }}){% endif %}</title>
 {% set favc = "#9085e9" %}
 <link rel="icon" id="fav" href="data:image/svg+xml,{{ ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#13161b"/><path d="M3 16.5h6l3.5-9 7 17 3.5-8h6" fill="none" stroke="' ~ favc ~ '" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>')|urlencode }}">
+<script>window.__lwErr=[];addEventListener("error",function(e){if(e.message)__lwErr.push(e.message)});addEventListener("unhandledrejection",function(e){__lwErr.push(String(e.reason&&e.reason.message||e.reason))})</script>
 <script>(function(){var d=document.documentElement,u={};try{u=JSON.parse(localStorage.getItem("lw-cust")||"{}")||{}}catch(e){}var t=u.theme||"dark";if(t==="system")t=matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";d.dataset.theme=t;if(u.density)d.dataset.density=u.density;if(u.scale)d.dataset.scale=u.scale;if(u.accent)d.style.setProperty("--accent",u.accent);if(u.motion===false)d.classList.add("nomotion");try{if(u.motion!==false&&u.splash!==false&&!sessionStorage.getItem("lw-splash")){d.classList.add("splash");sessionStorage.setItem("lw-splash","1");window.__lwT0=Date.now()}}catch(e){}})()</script>
 <script>(function(){var w=innerWidth;var c=localStorage.getItem("lw-side");document.documentElement.classList.toggle("rail",w>760&&(c==="0"||(c!=="1"&&w<=1180)))})()</script>
 <script>(function(){   // LogsQL goes to /select/logsql/* as one base64url blob, so a WAF in front of the board doesn't read queries as attacks
@@ -1372,6 +1373,7 @@ return f(u.pathname,Object.assign({},o,{method:"POST",headers:{"Content-Type":"a
     <input class="qin" id="gq" type="text" data-scope="g" placeholder="Search hosts, IPs, items…" autocomplete="off" spellcheck="false" aria-label="Search everything"><kbd>/</kbd></div>
   <span class="spacer"></span>
   <div class="tools">
+    <span id="sckslot"></span>
     <button type="button" class="ring" id="refbtn" title="Refresh now (R). The number counts down to the next auto-refresh.">
       <svg viewBox="0 0 36 36"><circle class="bg" cx="18" cy="18" r="15.5"/><circle class="t" id="refring" cx="18" cy="18" r="15.5" stroke-dasharray="97.4" stroke-dashoffset="0"/></svg>
       <span id="refn">{{ 30 if running else 60 }}</span></button>
@@ -4328,7 +4330,7 @@ const stabList = p => (p.dataset.stabs || "").split(",").filter(Boolean).map(x =
     closeDD();
     const keepLogs = $('[data-panel="logs"]'), nl = next.querySelector('[data-panel="logs"]'); if (keepLogs && nl) nl.replaceWith(keepLogs);
     for (const id of ["wmap", "wproj"]) { const k = $("#" + id), n = next.querySelector("#" + id); if (k && n && k.firstElementChild) n.replaceWith(k); }  // the map keeps its view, spin and picker
-    $("#app").replaceWith(next); document.title = doc.title;
+    $("#app").replaceWith(next); document.title = doc.title; window.lwSckPaint?.();
     keepBriefs(); keepSlots(); aiResume();
     const f = doc.getElementById("fav"); if (f) $("#fav").href = f.href;
     $$("details[data-keep]").forEach(d => { if (open.includes(d.dataset.keep)) d.open = true; });
@@ -6339,6 +6341,198 @@ const stabList = p => (p.dataset.stabs || "").split(",").filter(Boolean).map(x =
   });
   dlg.addEventListener("change", async e => { if (e.target.id === "upd-auto") { try { st = await call({op: "auto", on: e.target.checked}); } catch (err) { e.target.checked = !e.target.checked; } } });
   if (document.getElementById("app").dataset.role === "admin") load(true);
+})();
+</script>
+<style>
+  .sckchip { display:inline-flex; align-items:center; gap:5px; height:26px; padding:0 9px; border-radius:999px; border:1px solid var(--line2); background:transparent;
+    color:var(--dim); font-size:11.5px; font-weight:600; cursor:pointer; white-space:nowrap; }
+  .sckchip:hover { background:var(--panel2); color:var(--text); }
+  .sckchip .d { width:8px; height:8px; border-radius:50%; background:var(--ok); flex:none; }
+  .sckchip.warn { color:var(--warning); border-color:color-mix(in srgb, var(--warning) 45%, var(--line)); } .sckchip.warn .d { background:var(--warning); }
+  .sckchip.fail { color:var(--bad); border-color:color-mix(in srgb, var(--bad) 50%, var(--line)); } .sckchip.fail .d { background:var(--bad); animation:sckp 1.6s ease-in-out infinite; }
+  .sckchip.ok .l { display:none; } .sckchip.run .d { background:var(--dim); animation:sckp 1s ease-in-out infinite; }
+  @keyframes sckp { 50% { opacity:.35; } } .nomotion .sckchip .d { animation:none !important; }
+  #sck { border:1px solid var(--line2); border-radius:12px; background:var(--panel); color:var(--text); padding:0; width:min(760px, 96vw); max-height:88vh; }
+  #sck::backdrop { background:rgba(0,0,0,.55); }
+  #sck .uh { display:flex; align-items:center; gap:10px; padding:16px 18px 6px; position:sticky; top:0; background:var(--panel); z-index:1; }
+  #sck .uh h3 { margin:0; font-size:16px; }
+  #sck .ub { padding:2px 18px 18px; }
+  #sck h4 { margin:16px 0 6px; font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); display:flex; gap:8px; align-items:baseline; }
+  #sck h4 .meta { text-transform:none; letter-spacing:0; font-weight:400; }
+  #sck .sr { display:grid; grid-template-columns:14px minmax(140px, 200px) 1fr auto; gap:4px 10px; align-items:start; padding:7px 0; border-top:1px solid var(--line); font-size:12.5px; }
+  #sck .sr .d { width:9px; height:9px; border-radius:50%; margin-top:4px; background:var(--dim); }
+  #sck .sr.ok .d { background:var(--ok); } #sck .sr.warn .d { background:var(--warning); } #sck .sr.fail .d { background:var(--bad); }
+  #sck .sr.off { opacity:.5; } #sck .sr .t { font-weight:600; } #sck .sr .t small { font-weight:400; color:var(--dim); margin-left:4px; }
+  #sck .sr .m { color:var(--dim); word-break:break-word; } #sck .sr.warn .m { color:var(--warning); } #sck .sr.fail .m { color:var(--bad); }
+  #sck .sr .fx { grid-column:3 / 5; font-size:12px; color:var(--text); } #sck .sr .fx div { margin:3px 0; }
+  #sck .sr .fx .fcmd { display:flex; margin:3px 0 0; } #sck .sr .fx .auto { color:var(--accent2); }
+  #sck .sr .ctl { display:flex; gap:6px; align-items:center; } #sck .sr .ctl label { display:flex; gap:4px; align-items:center; color:var(--dim); font-size:11.5px; cursor:pointer; }
+  #sck .sr .ctl .x { padding:0 7px; }
+  #sck .sadd { display:grid; grid-template-columns:repeat(6, auto); gap:6px; align-items:center; margin-top:8px; font-size:12.5px; }
+  #sck .sadd input, #sck .sadd select { background:var(--panel2); color:var(--text); border:1px solid var(--line2); border-radius:7px; padding:5px 8px; min-width:0; }
+  #sck .sadd input[name=target] { grid-column:span 3; } #sck .sadd input[name=mins] { width:70px; }
+  #sck .sres { grid-column:1 / -1; font-size:12px; } #sck .sres.ok { color:var(--ok); } #sck .sres.fail { color:var(--bad); }
+  @media (max-width:640px) { #sck .sr { grid-template-columns:14px 1fr auto; } #sck .sr .m, #sck .sr .fx { grid-column:2 / 4; } #sck .sadd { grid-template-columns:1fr 1fr; } #sck .sadd input[name=target] { grid-column:span 2; } }
+</style>
+<dialog id="sck" aria-labelledby="sck-t"><div class="uh"><h3 id="sck-t">Self-check</h3><span class="spacer" style="flex:1"></span><button type="button" class="btn" data-sckall title="Run both lists now">Run all now</button><button type="button" class="btn" data-sckx aria-label="Close">×</button></div><div class="ub" id="sck-b"></div></dialog>
+<script>
+(() => {   // Self-check: Logwatch's own parts. "load" runs on every page load, "hourly" at most once an hour in this browser.
+  const $ = s => document.querySelector(s), app = () => document.getElementById("app");
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"})[c]);
+  const HKEY = "lw-sck-hourly", HOUR = 3600e3, dlg = $("#sck"), body = $("#sck-b");
+  const S = {load: null, hourly: null, client: [], cat: [], off: [], running: 0, done: [], loadAt: 0};
+  try { const h = JSON.parse(localStorage.getItem(HKEY) || "null"); if (h && h.res) S.hourly = h; } catch (e) {}
+  const admin = () => app() && app().dataset.role === "admin";
+  const t = ts => ts ? new Date(ts).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}) : "never";
+  async function api(url, opt) {
+    const r = await fetch(url, Object.assign({cache: "no-store", redirect: "manual"}, opt || {}));
+    if (r.type === "opaqueredirect" || r.status === 401) { const e = new Error("signed out"); e.auth = true; throw e; }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || "HTTP " + r.status);
+    return j;
+  }
+  const R = (id, title, level, msg, extra) => Object.assign({id, title, level, msg, fix: [], client: true}, extra || {});
+  async function clientChecks(j) {
+    const off = new Set(j.off || []), out = [];
+    const cv = ($("#bver")?.textContent || "").replace(/^v/, "");
+    if (!off.has("c_version")) {
+      if (cv && j.version && cv !== j.version) {
+        out.push(R("c_version", "Tab version", "warn", `This tab runs ${cv}, the board ${j.version}: reloading once.`));
+        if (!sessionStorage.getItem("lw-sck-rl")) { sessionStorage.setItem("lw-sck-rl", j.version); S.done.push("reload"); setTimeout(() => location.reload(), 1200); }
+      } else out.push(R("c_version", "Tab version", "ok", `Tab and board on ${j.version}.`));
+    }
+    if (!off.has("c_session")) out.push(R("c_session", "Sign-in", "ok", `Signed in as ${j.role || "?"}.`));
+    if (!off.has("c_clock")) {
+      const skew = Math.round(j.now - Date.now() / 1000);
+      out.push(Math.abs(skew) > 60 ? R("c_clock", "Clock", "warn", `The board's clock and this computer's differ by ${Math.abs(skew)} s: times on the board look off.`,
+        {fix: [{text: "Turn on NTP time sync on the board VM (timedatectl set-ntp true) and this computer."}]})
+        : R("c_clock", "Clock", "ok", `Board and browser clocks agree (${Math.abs(skew)} s).`));
+    }
+    if (!off.has("c_apis")) {
+      const bad = [];
+      await Promise.all((j.apis || []).map(async ([url, keys]) => {
+        for (let i = 0; i < 2; i++) {   // safe fix: one retry
+          try { const d = await api(url); const miss = keys.filter(k => d == null || d[k] === undefined);
+            if (!miss.length) return; if (i) bad.push(`${url}: missing ${miss.join(", ")}`); }
+          catch (e) { if (e.auth) throw e; if (i) bad.push(`${url}: ${e.message}`); }
+          await new Promise(f => setTimeout(f, 800));
+        }
+      }));
+      out.push(bad.length ? R("c_apis", "Panel data", "fail", "Panels can't load: " + bad.join("; "),
+        {fix: [{text: "Retried once already. If it stays, the board container is failing: Restart dashboard, or check docker compose logs board."}]})
+        : R("c_apis", "Panel data", "ok", `${(j.apis || []).length} panel APIs answer with the expected data.`));
+    }
+    if (!off.has("c_js")) {
+      const errs = window.__lwErr || [];
+      out.push(errs.length ? R("c_js", "Page script errors", "warn", `${errs.length} error${errs.length > 1 ? "s" : ""} since the page loaded: ` + errs.slice(0, 3).join(" · "),
+        {fix: [{text: "Reload the page. If it comes back, report the message (it's a Logwatch bug)."}]})
+        : R("c_js", "Page script errors", "ok", "No script errors on this page."));
+    }
+    return out;
+  }
+  async function runLoad() {
+    S.running++; paint();
+    try {
+      const j = await api("/api/selfcheck?tier=load");
+      S.cat = j.catalog; S.off = j.off; S.done.push(...(j.done || []));
+      S.load = {at: Date.now(), res: j.res}; S.client = await clientChecks(j);
+    } catch (e) {
+      S.load = {at: Date.now(), res: []};
+      S.client = [R("c_session", "Sign-in", "fail", e.auth ? "Signed out: this tab's session ended." : "The board doesn't answer: " + e.message,
+        {fix: [{text: e.auth ? "Reloading takes you to sign-in." : "Check that the board container runs (docker compose ps on the board VM)."}]})];
+      if (e.auth && !sessionStorage.getItem("lw-sck-auth")) { sessionStorage.setItem("lw-sck-auth", "1"); setTimeout(() => location.reload(), 1500); }
+    }
+    S.running--; paint();
+  }
+  async function runHourly() {
+    S.running++; paint();
+    try {
+      const j = await api("/api/selfcheck?tier=hourly");
+      S.cat = j.catalog; S.off = j.off; S.done.push(...(j.done || []));
+      S.hourly = {at: Date.now(), res: j.res}; localStorage.setItem(HKEY, JSON.stringify(S.hourly));
+    } catch (e) { /* the load list reports an unreachable board */ }
+    S.running--; paint();
+  }
+  const all = () => [...(S.load?.res || []), ...S.client, ...(S.hourly?.res || [])].filter(r => !S.off.includes(r.id));
+  function paint() {
+    const slot = document.getElementById("sckslot"); if (!slot) return;
+    const rs = all(), f = rs.filter(r => r.level === "fail").length, w = rs.filter(r => r.level === "warn").length;
+    const cls = S.running && !rs.length ? "run" : f ? "fail" : w ? "warn" : "ok";
+    const lbl = f ? `${f} failing` : w ? `${w} warning${w > 1 ? "s" : ""}` : "";
+    const tip = S.running ? "Self-check running…" : f || w ? rs.filter(r => r.level !== "ok").map(r => `${r.title}: ${r.msg}`).join("\n").slice(0, 900)
+      : `Self-check: all ${rs.length} checks fine. Click for details.`;
+    slot.innerHTML = `<button type="button" class="sckchip ${cls}" data-sckopen title="${esc(tip)}" aria-label="Self-check: ${esc(lbl || "all fine")}"><span class="d"></span><span class="l">${esc(lbl)}</span></button>`;
+    if (dlg.open) render();
+  }
+  window.lwSckPaint = paint;
+  function row(r, c) {
+    const lvl = c && c.off ? "off" : r ? r.level : "", fix = r && r.level !== "ok" ? (r.fix || []) : [];
+    const auto = r && r.act === "rerun" && r.level !== "ok" ? `<div class="auto">Automatic fix: ${S.done.includes("rerun") ? "ran the checks again just now" : "runs the checks again (at most once an hour)"}.</div>` : "";
+    const restart = r && r.id === "worker" && r.level === "fail" && admin() ? `<div><button type="button" class="btn" data-rboot>Restart dashboard</button></div>` : "";
+    const id = (r || c).id, title = (c || r).title;
+    return `<div class="sr ${lvl}" data-sckid="${esc(id)}"><span class="d"></span><span class="t">${esc(title)}${c && !c.builtin ? `<small>${esc(c.kind)}</small>` : ""}</span>
+      <span class="m">${c && c.off ? "Switched off" : r ? esc(r.msg) : S.running ? "Checking…" : "Not run yet"}</span>
+      <span class="ctl">${admin() && c ? `<label title="Run this check"><input type="checkbox" data-sckon="${esc(id)}"${c.off ? "" : " checked"}> on</label>${c.builtin ? "" : `<button type="button" class="btn x" data-sckdel="${esc(id)}" title="Delete this check" aria-label="Delete">×</button>`}` : ""}</span>
+      ${fix.length || auto || restart ? `<div class="fx">${auto}${fix.map(x => `<div>${esc(x.text || "")}${x.cmd ? `<span class="fcmd"><code>${esc(x.cmd)}</code><button type="button" class="btn" data-copytxt="${esc(x.cmd)}">Copy</button></span>` : ""}</div>`).join("")}${restart}</div>` : ""}</div>`;
+  }
+  function section(tier) {
+    const res = tier === "load" ? [...(S.load?.res || []), ...S.client] : (S.hourly?.res || []);
+    const byId = Object.fromEntries(res.map(r => [r.id, r]));
+    const cat = S.cat.filter(c => c.tier === tier);
+    const rows = cat.length ? cat.map(c => row(byId[c.id], c)) : res.map(r => row(r));
+    const at = tier === "load" ? S.load?.at : S.hourly?.at;
+    const meta = tier === "load" ? `every page load · last ${t(at)}` : `at most once an hour in this browser · last ${t(at)}${at ? " · next after " + t(at + HOUR) : ""}`;
+    return `<h4>${tier === "load" ? "Every load" : "Hourly"} <span class="meta">${meta}</span></h4>${rows.join("") || '<p class="meta">Nothing to check.</p>'}`;
+  }
+  function render() {
+    const keep = body.querySelector(".sadd") ? Object.fromEntries([...body.querySelectorAll(".sadd [name]")].map(i => [i.name, i.value])) : null;
+    body.innerHTML = `<p class="meta">Logwatch's own parts and what it connects to. Your servers' problems are on the board itself.${S.running ? ' <span class="spin" aria-hidden="true"></span> checking…' : ""}</p>`
+      + section("load") + section("hourly")
+      + (admin() ? `<h4>Add a check <span class="meta">HTTP URL answers, TCP port open, or a LogsQL query finds (or doesn't find) logs</span></h4>
+      <form class="sadd" autocomplete="off"><input name="name" placeholder="Name" maxlength="60" required>
+        <select name="kind" aria-label="Kind"><option value="http">HTTP</option><option value="tcp">TCP</option><option value="logsql">LogsQL</option></select>
+        <input name="target" placeholder="https://host/health · host:port · LogsQL query" required>
+        <input name="expect" placeholder="status (any < 400)" aria-label="Expect">
+        <input name="mins" type="number" min="1" max="1440" placeholder="60 min" aria-label="Minutes (LogsQL)">
+        <select name="tier" aria-label="When"><option value="hourly">Hourly</option><option value="load">Every load</option></select>
+        <button type="button" class="btn" data-scktest>Test</button><button type="submit" class="pri">Add</button><div class="sres" hidden></div></form>` : "");
+    if (keep) Object.entries(keep).forEach(([k, v]) => { const i = body.querySelector(`.sadd [name="${k}"]`); if (i) i.value = v; });
+    kindHint();
+  }
+  function kindHint() {
+    const f = body.querySelector(".sadd"); if (!f) return;
+    const k = f.kind.value, ex = f.expect;
+    ex.placeholder = k === "http" ? "status (any < 400)" : k === "logsql" ? "rows | none" : "—"; ex.disabled = k === "tcp"; f.mins.hidden = k !== "logsql";
+  }
+  const formCheck = f => ({name: f.name.value, kind: f.kind.value, target: f.target.value, expect: f.expect.value, mins: +f.mins.value || 60, tier: f.tier.value});
+  const post = (url, b) => api(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(b)});
+  document.addEventListener("click", e => { if (e.target.closest("[data-sckopen]")) { render(); dlg.showModal(); } });
+  dlg.addEventListener("click", async e => {
+    if (e.target === dlg || e.target.closest("[data-sckx]")) { dlg.close(); return; }
+    if (e.target.closest("[data-sckall]")) { S.done = []; await Promise.all([runLoad(), runHourly()]); return; }
+    const d = e.target.closest("[data-sckdel]");
+    if (d) { try { S.cat = (await post("/api/selfcheck", {op: "del", id: d.dataset.sckdel})).catalog;
+      if (S.hourly) S.hourly.res = S.hourly.res.filter(r => r.id !== d.dataset.sckdel); S.load.res = S.load.res.filter(r => r.id !== d.dataset.sckdel); paint(); render(); } catch (err) { lwToast?.(err.message, "bad"); } return; }
+    if (e.target.closest("[data-scktest]")) {
+      const f = body.querySelector(".sadd"), o = f.querySelector(".sres"); o.hidden = false; o.className = "sres"; o.textContent = "Testing…";
+      try { const r = await post("/api/selfcheck/test", formCheck(f)); o.className = "sres " + r.level; o.textContent = (r.level === "ok" ? "✓ " : "✕ ") + r.msg; }
+      catch (err) { o.className = "sres fail"; o.textContent = err.message; }
+    }
+  });
+  dlg.addEventListener("change", async e => {
+    if (e.target.name === "kind") return kindHint();
+    const on = e.target.closest("[data-sckon]"); if (!on) return;
+    try { const j = await post("/api/selfcheck", {op: "off", id: on.dataset.sckon, off: !on.checked}); S.cat = j.catalog; S.off = j.catalog.filter(c => c.off).map(c => c.id); paint(); render(); }
+    catch (err) { on.checked = !on.checked; }
+  });
+  dlg.addEventListener("submit", async e => {
+    e.preventDefault(); const f = e.target, o = f.querySelector(".sres");
+    try { S.cat = (await post("/api/selfcheck", {op: "add", check: formCheck(f)})).catalog; f.reset(); render(); runLoad(); if (f.tier.value === "hourly") runHourly(); }
+    catch (err) { o.hidden = false; o.className = "sres fail"; o.textContent = err.message; }
+  });
+  const go = () => { runLoad(); if (!S.hourly || Date.now() - S.hourly.at > HOUR) runHourly(); };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", go); else go();
+  setInterval(() => { if (!document.hidden && S.hourly && Date.now() - S.hourly.at > HOUR && !S.running) runHourly(); }, 300e3);
 })();
 </script>
 </body>

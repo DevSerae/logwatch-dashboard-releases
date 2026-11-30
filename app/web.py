@@ -35,6 +35,7 @@ import uptime
 import collect as C
 import db
 import features
+import selfcheck
 from geo import geo as _geo, provider as geo_provider
 from settings import BOARD, DATA, HOST_LABEL, MODULES, TITLE, VL, mod, secret, section, ssh_hosts
 import waf
@@ -2371,6 +2372,58 @@ def features_post(request: Request, body: dict = Body(...)):
         except ValueError as e:
             raise HTTPException(400, str(e))
         return features.state(con, board_base(request, users.policy(con)))
+
+
+# Self-check: Logwatch's own parts. The page runs the load list on every load and the hourly list at most once an hour
+# (per browser); the browser adds its own checks (tab version, sign-in, the panels' APIs, script errors, clock).
+SELFCHECK_APIS = [["/api/features", ["groups", "health"]], ["/api/update", ["current"]]]
+
+
+@app.get("/api/selfcheck")
+def selfcheck_get(request: Request, tier: str = "load"):
+    if tier not in ("load", "hourly", "none"):
+        raise HTTPException(400, "tier: load | hourly | none")
+    res = [] if tier == "none" else selfcheck.run("load") if tier == "load" else selfcheck.hourly()
+    done = selfcheck.auto_fix(res) if res else []
+    with db.connect() as con:
+        cat = selfcheck.catalog(con)
+        last = db.kv_get(con, "selfcheck_hourly", {}) or {}
+    off = {c["id"] for c in cat if c["off"]}
+    apis = SELFCHECK_APIS + ([["/api/waf", ["state", "sugg"]]] if MODS.get("waf") else [])
+    return {"version": updates.current(), "now": time.time(), "role": request.state.role, "res": res, "done": done,
+            "catalog": cat, "off": sorted(off), "apis": apis, "hourly_at": last.get("at")}
+
+
+@app.post("/api/selfcheck")
+def selfcheck_post(request: Request, body: dict = Body(...)):
+    """op: off (id, off: bool) | add (check: {name, kind http|tcp|logsql, target, expect, tier, mins}) | del (id) | rerun."""
+    op = body.get("op")
+    with db.connect() as con:
+        try:
+            if op == "off":
+                selfcheck.set_off(con, str(body.get("id") or ""), bool(body.get("off")))
+            elif op == "add":
+                c = selfcheck.add_custom(con, body.get("check") if isinstance(body.get("check"), dict) else {})
+                db.add_event(con, "logwatch", f"Self-check '{c['name']}' added by {who(request)}", f"{c['kind']} {c['target']}")
+            elif op == "del":
+                selfcheck.del_custom(con, str(body.get("id") or ""))
+            elif op == "rerun":
+                db.kv_set(con, "collect_requested", time.time())
+            else:
+                raise ValueError("unknown op")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return {"catalog": selfcheck.catalog(con)}
+
+
+@app.post("/api/selfcheck/test")
+def selfcheck_test(body: dict = Body(...)):
+    """Try a custom check before saving it."""
+    try:
+        c = selfcheck.clean_custom(body if isinstance(body, dict) else {})
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return selfcheck.run_custom(c)
 
 
 # Restart the whole dashboard (every container of the stack): data/restart-request.json; update.sh (root) runs
