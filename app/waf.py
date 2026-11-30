@@ -1921,7 +1921,7 @@ def suggestions(con, force=False):
     except Exception as e:
         errs.append(f"404s: {e}")
     try:
-        rows = _vl(f'type:traffic method:* path:~"{SCAN_RE}" | stats by (path) count() n, count_uniq(src) ips | sort by (n desc) | limit 8', 24, 8)
+        rows = _vl(f'type:traffic method:* path:~`{SCAN_RE}` | stats by (path) count() n, count_uniq(src) ips | sort by (n desc) | limit 8', 24, 8)
         tot = sum(int(r.get("n") or 0) for r in rows)
         if tot >= 20 and not any(any("wp-login" in str(c.get("value")) or ".env" in str(c.get("value")) for c in p["spec"].get("match") or [])
                                  for p in pol):
@@ -1955,7 +1955,7 @@ def suggestions(con, force=False):
     except Exception as e:
         errs.append(f"logins: {e}")
     try:
-        rows = _vl(f'type:traffic method:* ua:~"{BOT_RE}" | stats by (src) count() n | sort by (n desc) | limit 20', 24, 20)
+        rows = _vl(f'type:traffic method:* ua:~`{BOT_RE}` | stats by (src) count() n | sort by (n desc) | limit 20', 24, 20)
         if rows:
             nets = [ipaddress.ip_network(v) for v in feed_values("bots")]
             fake = []

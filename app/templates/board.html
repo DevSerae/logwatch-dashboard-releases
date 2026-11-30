@@ -1237,6 +1237,7 @@ return f(u.pathname,Object.assign({},o,{method:"POST",headers:{"Content-Type":"a
   const pick = b => b && b.isConnected && b.offsetParent !== null ? b : null;
   document.addEventListener("click", ev => {
     const b = ev.target instanceof Element && ev.target.closest("button, .btn, input[type=submit]"); if (!b) return;
+    if (b.matches(".ring, [data-nobusy]")) return;   // has its own busy animation (refresh ring)
     if (b.closest("#ask")) { if (b.id === "ask-ok") at = performance.now(); return; }   // confirm: the request belongs to the button that asked
     last = b; at = performance.now();
   }, true);
@@ -4732,7 +4733,7 @@ const stabList = p => (p.dataset.stabs || "").split(",").filter(Boolean).map(x =
     const rf = t.closest("[data-wlref]"); if (rf) { wres(await wchange({op: "list_refresh", list: +rf.dataset.wlref})); return; }
     const dc = t.closest("[data-wldc]"); if (dc) { const [lid, ip] = dc.dataset.wldc.split(/:(.*)/s), l = wL(lid);
       await wchange({op: "dyn_clear", list: +lid, ip}, {title: ip ? `Remove ${ip} from '${l ? l.name : lid}'?` : `Empty '${l ? l.name : lid}'?`, body: "On every port proxy. Rules and the trap can add it again.", ok: ip ? "Remove" : "Empty it"}); return; }
-    if (t.closest("[data-wsref]")) { try { const r = await wpost("/api/waf/change", {op: "sugg_refresh"}); waf.sugg = r.sugg || waf.sugg; wsuggRender(); } catch (e) { await ask({title: "Couldn't check", body: e.message, ok: "OK", cancel: ""}); } return; }
+    if (t.closest("[data-wsref]")) { try { const r = await wpost("/api/waf/change", {op: "sugg_refresh"}); if (!waf) await wafLoad(); if (waf && r.sugg) waf.sugg = r.sugg; wsuggRender(); } catch (e) { await ask({title: "Couldn't check", body: e.message, ok: "OK", cancel: ""}); } return; }
     const sd = t.closest("[data-wsdis]"); if (sd) { await wchange({op: "sugg_dismiss", key: sd.dataset.wsdis}); return; }
     const sa = t.closest("[data-wsadd]"); if (sa) { const x = ((waf.sugg || {}).items || [])[+sa.dataset.wsadd]; if (!x) return;
       if (x.ban) { wopen({ip: x.ban.value}, [], "Suggested ban", "ban"); Object.assign(wcur.s.ban, {value: x.ban.value, dur: x.ban.dur || "24h", note: x.title.slice(0, 200)}); wform(); }
