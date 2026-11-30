@@ -17,19 +17,36 @@
   .step.tool { border-left-color:#9085e9; } .step.tool b { font-weight:600; } .step.tool .d { color:#98a0aa; }
   details pre { background:#0b0d10; border:1px solid #262a33; border-radius:6px; padding:8px; overflow:auto; max-height:320px; white-space:pre-wrap; margin:6px 0 0; }
   summary { cursor:pointer; color:#98a0aa; font-size:12px; } .er pre { border-color:#5c2b2b; }
+  .step { animation:in .25s ease-out both; } @keyframes in { from { opacity:0; transform:translateY(4px); } }
+  .ask { margin:16px 0; padding:12px 14px; border:1px solid #9085e9; border-left:3px solid #9085e9; border-radius:8px; background:#1a1830; animation:in .3s ease-out, glow 2.2s ease-in-out .3s infinite; }
+  @keyframes glow { 50% { box-shadow:0 0 0 3px rgba(144,133,233,.2), 0 0 18px rgba(144,133,233,.25); } }
+  .ask b { color:#b8afff; } .ask pre { background:#0b0d10; border:1px solid #262a33; border-radius:6px; padding:8px; white-space:pre-wrap; overflow:auto; max-height:260px; margin:8px 0; }
+  .ask .r { display:flex; gap:8px; align-items:center; flex-wrap:wrap; } .ask input { flex:1 1 200px; background:#0b0d10; border:1px solid #2e333d; border-radius:6px; color:#e4e7eb; padding:5px 8px; }
+  .ask button { padding:5px 12px; border:1px solid #2e333d; border-radius:6px; background:#171a21; color:#e4e7eb; cursor:pointer; font-size:13px; }
+  .ask button.ok { background:#9085e9; border-color:#9085e9; color:#fff; } .ask button:disabled { opacity:.5; cursor:default; }
+  .done { color:#98a0aa; font-size:13px; margin:6px 0; } .done b { color:#e4e7eb; font-weight:600; }
+  @media (prefers-reduced-motion: reduce) { .step, .ask { animation:none; } }
 </style></head>
 <body><div class="c">
 <div class="hd"><div class="sp" id="sp"></div><h1 id="h">Waiting for {{ agent }}…</h1>
 {% if chat %}<a class="btn" href="{{ chat }}" target="_blank" rel="noopener">Open chat ↗</a>{% endif %}<a class="btn" href="/">Board</a></div>
 <p id="p">The runner picks this up within ~10 s. This page shows the transcript live.</p>
 <p><code>{{ rid }}</code></p>
-<div id="sum"></div><div id="log"></div>
+<div id="asks"></div><div id="sum"></div><div id="log"></div>
 </div>
 <script>
 (() => {
   const $ = id => document.getElementById(id), esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
   const agent = {{ agent|tojson }}, OUT = {fixed: ["Fixed, check it", "ok"], not_fixed: ["Couldn't fix it", "bad"], unknown: ["Finished", ""]};
-  let n = 0, last = "";
+  let n = 0, last = [], lastAsk = "";
+  document.addEventListener("click", async e => {   // answer a live question
+    const b = e.target.closest("[data-q]"); if (!b) return;
+    const id = b.dataset.q, note = (document.querySelector(`[data-n="${CSS.escape(id)}"]`) || {}).value || "";
+    if (b.dataset.d === "approve" && !confirm("Approve this? The agent goes on and does exactly this.")) return;
+    document.querySelectorAll(`[data-q="${CSS.escape(id)}"]`).forEach(x => { x.disabled = true; });
+    const r = await fetch("/ai/ask/decide", {method: "POST", headers: {"X-Want": "json"}, body: new URLSearchParams({aid: id, decision: b.dataset.d, note})});
+    if (!r.ok) { alert("Could not send your answer: " + (await r.text()).slice(0, 200)); document.querySelectorAll(`[data-q="${CSS.escape(id)}"]`).forEach(x => { x.disabled = false; }); }
+  });
   const big = s => typeof s === "string" ? s : JSON.stringify(s, null, 2);
   function step(s) {
     if (s.t === "tool") return `<div class="step tool"><b>${esc(s.name)}</b> <span class="d">${esc(s.desc || "")}</span>
@@ -58,8 +75,18 @@
         p.textContent = "The item stays on the board until you press Resolve.";
         $("sum").innerHTML = (d.summary ? `<div class="sum">${esc(d.summary)}</div>` : "") + (d.err ? `<p class="bad">${esc(d.err)}</p>` : "");
       }
-      const html = (d.log || []).map(step).join("");
-      if (html !== last) { $("log").innerHTML = html; last = html; }
+      const typing = document.activeElement && document.activeElement.matches("#asks input");
+      const ah = (d.asks || []).map(a => a.state !== "pending"
+        ? `<div class="done">${a.kind === "tool" ? "Tool call" : "Asked"}: <b>${esc((a.action || a.tool).split("\n")[0].slice(0, 200))}</b> · ${esc({approved: "approved", denied: "denied", expired: "no answer in time"}[a.state] || a.state)}${a.decided_by ? " by " + esc(a.decided_by) : ""}</div>`
+        : `<div class="ask"><b>✦ ${esc(agent)} is waiting for your OK</b> <span class="d">${a.kind === "tool" ? "(tool call " + esc(a.tool) + ")" : ""}</span><pre>${esc(a.action || a.tool)}</pre>${a.why ? `<p>${esc(a.why)}</p>` : ""}
+           <div class="r"><button class="ok" data-q="${esc(a.id)}" data-d="approve">Approve</button><button data-q="${esc(a.id)}" data-d="deny">Deny</button><input data-n="${esc(a.id)}" placeholder="Note for the agent (optional)"></div></div>`).join("");
+      if (!typing && ah !== lastAsk) { $("asks").innerHTML = ah; lastAsk = ah; }
+      if ((d.asks || []).some(a => a.state === "pending")) h.textContent = `${agent} is waiting for your OK`;
+      const parts = (d.log || []).map(step), box = $("log");   // only changed/new steps are replaced, so only they animate in
+      let i = 0; while (i < parts.length && i < last.length && parts[i] === last[i]) i++;
+      while (box.children.length > i) box.lastChild.remove();
+      if (i < parts.length) box.insertAdjacentHTML("beforeend", parts.slice(i).join(""));
+      last = parts;
     } catch (e) { $("p").textContent = "Can't reach the board (" + e.message + "). Retrying…"; }
     if (!done) setTimeout(poll, n < 40 ? 1500 : 4000);
   }

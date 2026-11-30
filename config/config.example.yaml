@@ -89,7 +89,8 @@ proxmox:                          # nodes, guests, storage, backups, SMART/ZFS (
   verify_tls: false
   storage_warn_pct: 85
   backups: true
-  backup_stale_hours: 48
+  backup_stale_hours: 48          # for daily jobs; weekly/monthly jobs get their interval plus the same slack
+  backup_stale_overrides: []      # per guest, name or vmid: ["media-ct=336", "105=72"]
   disks: true
   bandwidth: true                 # network in/out per node and guest from Proxmox's own RRD data (Infra → Bandwidth)
   bandwidth_warn_gib_day: 0       # item when a guest moves more than this many GiB in 24 h (0 = off)

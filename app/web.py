@@ -620,6 +620,8 @@ def board(request: Request, show: str = ""):
             expected.append(dict(i, known=kn))
     items = [i for i in items if not any(e["key"] == i["key"] for e in expected)]
     asks = [dict(ai[i["key"]][0], title=i["title"]) for i in items + in_maint + expected if ai_pending((ai.get(i["key"]) or [None])[0])]
+    with db.connect() as con:
+        live_asks = ai_live_pending(con) if MODS["ai"] else []
     targets = [dict(t, kind=t.get("kind", "http"), group=t.get("group") or "Other", **(up.get(t["name"]) or {})) for t in ut]
     for t in targets:  # what the edit button loads into the builder; secrets never go to the page
         t["spec"] = {k: v for k, v in t.items() if k in ("name", "url", "host", "port", "group", "method", "headers", "body", "expect",
@@ -661,7 +663,7 @@ def board(request: Request, show: str = ""):
                       tab=request.query_params.get("tab", ""), csctl_hosts=CSCTL_HOSTS,
                       todos=sum(1 for i in items if i["kind"] == "todo"), hosts_missing=hosts_missing,
                       clean_view=BOARD.get("clean_view") or [], edge_nodes=CSCTL_HOSTS, targets=targets, up_stats=up_stats, tls_targets=tls_t, maint=maint, maint_now=maint_now,
-                      in_maint=in_maint, ai_asks=asks, knowns=knowns, expected=expected, instatus=bool(INSTATUS and secret("INSTATUS_API_KEY")), ai=ai, viewer_ip=viewer_ip(request),
+                      in_maint=in_maint, ai_asks=asks, ai_live=live_asks, knowns=knowns, expected=expected, instatus=bool(INSTATUS and secret("INSTATUS_API_KEY")), ai=ai, viewer_ip=viewer_ip(request),
                       mods=MODS, bw_on=BW_ON, title=TITLE, host_label=HOST_LABEL, user=request.state.user, role=request.state.role, ai_agent=AI_AGENT,
                       log_rules=bool(C.CONFIG.get("log_rules")), geoip=geo_provider(),
                       up_bad=sum(1 for t in targets if t.get("last") and not t["last"]["ok"]), chart_data={"days": days, "volume": volume.get("hours") and {
@@ -1099,6 +1101,42 @@ def ai_decide(request: Request, rid: str = Form(...), decision: str = Form(...))
     return RedirectResponse("/", status_code=303)
 
 
+ASK_STATES = ("approved", "denied", "expired")
+
+
+def ai_live_asks(con, rid):
+    """Live approvals of a run (questions it asked mid-run), oldest first."""
+    return [dict(a) for a in con.execute("SELECT id, kind, tool, action, why, state, note, created, timeout, decided, decided_by "
+                                         "FROM ai_asks WHERE rid=? ORDER BY created", (rid,))]
+
+
+def ai_live_pending(con):
+    """Every live approval still waiting, across runs (top-bar chip + the items' AI tags)."""
+    return [dict(a) for a in con.execute(
+        "SELECT a.id, a.rid, a.kind, a.tool, a.action, a.why, a.created, a.timeout, r.key, COALESCE(i.title, r.key) AS title "
+        "FROM ai_asks a JOIN ai_runs r ON r.id=a.rid LEFT JOIN items i ON i.key=r.key "
+        "WHERE a.state='pending' AND r.state='running' ORDER BY a.created")]
+
+
+@app.post("/ai/ask/decide")
+def ai_ask_decide(request: Request, aid: str = Form(...), decision: str = Form(...), note: str = Form("")):
+    """Answer a live approval: the waiting run gets it within a couple of seconds and goes on (approve) or skips it (deny)."""
+    if not MODS["ai"] or decision not in ("approve", "deny"):
+        raise HTTPException(404)
+    by, state = who(request), "approved" if decision == "approve" else "denied"
+    with db.connect() as con:
+        a = con.execute("SELECT a.action, a.tool, r.key FROM ai_asks a JOIN ai_runs r ON r.id=a.rid "
+                        "WHERE a.id=? AND a.state='pending' AND r.state='running'", (aid,)).fetchone()
+        if not a:
+            raise HTTPException(409, "this question isn't waiting for an answer any more")
+        con.execute("UPDATE ai_asks SET state=?, note=?, decided=?, decided_by=? WHERE id=?",
+                    (state, " ".join(note.split())[:500], time.time(), by, aid))
+        db.history(con, a["key"], f"AI {state} (live)", (a["action"] or a["tool"])[:300], by)
+    if request.headers.get("x-want") == "json":
+        return {"ok": True, "state": state}
+    return RedirectResponse("/", status_code=303)
+
+
 @app.get("/api/ai/{rid}")
 def ai_status(rid: str):
     with db.connect() as con:
@@ -1123,7 +1161,9 @@ def ai_status(rid: str):
         d["log"] = json.loads(d["log"] or "[]")
     except ValueError:
         d["log"] = []
-    return {**d, "runner_ok": time.time() - seen < 90, "runner_old": old_runner, "chat": chat_url(rid)}
+    with db.connect() as con:
+        asks = ai_live_asks(con, d.get("lead") or rid)
+    return {**d, "asks": asks, "runner_ok": time.time() - seen < 90, "runner_old": old_runner, "chat": chat_url(rid)}
 
 
 @app.get("/ai/{rid}", response_class=HTMLResponse)
@@ -1186,7 +1226,8 @@ async def runner_claim(request: Request):
             out.append(r)
     for r in out:
         r["tokens"], r["query"], r["logs"] = related_logs(r["item"], limit=40 if not r["grp"] else 15)
-        r["board"] = {"title": TITLE, "host_label": HOST_LABEL, "approvals": True}   # runner may answer needs_approval
+        r["board"] = {"title": TITLE, "host_label": HOST_LABEL, "approvals": True,   # runner may answer needs_approval
+                      "live_approvals": True}                               # 2.11.0: runner may ask mid-run (/api/runner/ask)
         r["knowns"] = known_list
     if isinstance(info, dict) and info.get("groups"):   # runners from 2.6.1: a bulk selection is one job, one prompt
         jobs, by = [], {}
@@ -1238,6 +1279,44 @@ async def runner_progress(request: Request, rid: str):
     return {"ok": True}
 
 
+@app.post("/api/runner/ask/{rid}")
+async def runner_ask(request: Request, rid: str):
+    """Live approval (runner 2.11.0): body {kind: ask|tool, tool, action, why, timeout}. The run waits; the runner polls
+    /api/runner/ask/<rid>/<id> for the answer. rid = the job id (the lead run for a combined bulk run)."""
+    runner_auth(request)
+    res = await request.json()
+    now, aid = time.time(), str(uuid.uuid4())
+    timeout = min(max(float(res.get("timeout") or 900), 30), 86400)
+    with db.connect() as con:
+        r = con.execute("SELECT key FROM ai_runs WHERE id=? AND state='running'", (rid,)).fetchone()
+        if not r:
+            raise HTTPException(409, "run isn't running")
+        con.execute("INSERT INTO ai_asks (id, rid, kind, tool, action, why, created, timeout) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (aid, rid, "tool" if res.get("kind") == "tool" else "ask", str(res.get("tool") or "")[:100],
+                     str(res.get("action") or "")[:4000], str(res.get("why") or "")[:1000], now, now + timeout))
+        db.history(con, r["key"], "AI asks for your OK (live)", str(res.get("action") or res.get("tool") or "")[:300], AI_AGENT)
+        db.kv_set(con, "ai_runner_seen", now)
+    return {"id": aid}
+
+
+@app.post("/api/runner/ask/{rid}/{aid}")
+async def runner_ask_poll(request: Request, rid: str, aid: str):
+    """The answer so far: {state: pending|approved|denied|expired, note}. Body {cancel: true}: the runner gave up (timeout)."""
+    runner_auth(request)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    with db.connect() as con:
+        db.kv_set(con, "ai_runner_seen", time.time())
+        if isinstance(body, dict) and body.get("cancel"):
+            con.execute("UPDATE ai_asks SET state='expired', decided=? WHERE id=? AND rid=? AND state='pending'", (time.time(), aid, rid))
+        a = con.execute("SELECT state, note FROM ai_asks WHERE id=? AND rid=?", (aid, rid)).fetchone()
+    if not a:
+        raise HTTPException(404)
+    return dict(a)
+
+
 @app.post("/api/runner/finish/{rid}")
 async def runner_finish(request: Request, rid: str):
     """Body {outcome: fixed|not_fixed|needs_approval|unknown, summary, log, err, ask}. ask: the one action the agent wants
@@ -1256,6 +1335,7 @@ async def runner_finish(request: Request, rid: str):
         con.execute("UPDATE ai_runs SET state=?, outcome=?, summary=?, log=?, err=?, finished=?, ask=? WHERE id=?",
                     (state, outcome, str(res.get("summary") or "")[:6000], json.dumps(res.get("log") or [])[:600000],
                      str(res.get("err") or "")[:1000], time.time(), ask if state == "done" else "", rid))
+        con.execute("UPDATE ai_asks SET state='expired', decided=? WHERE rid=? AND state='pending'", (time.time(), rid))
         ai_outcome(con, res.get("err") if state == "failed" else "")
         note = "AI run failed" if state == "failed" else OUTCOME_NOTE[outcome]
         first = (res.get("err") if state == "failed" else ask if ask else (res.get("summary") or "").strip().split("\n")[0]) or ""

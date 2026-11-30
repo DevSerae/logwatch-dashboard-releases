@@ -62,7 +62,29 @@ for plain-text output.
 
 ## Approvals
 
-A headless agent can't stop mid-run to ask, so it asks at the end. When a fix needs one action the operator must OK
+### Live asks (claude, runner 2.11.0+)
+
+With `AGENT=claude` the runner gives the agent a small MCP tool, `ask_operator`, and routes any tool call the
+permission classifier would block through the board as well (`--permission-prompt-tool`). The run pauses and the board:
+
+- tags the item **AI asks you**, shows a pulsing **LIVE** card with the exact action, why, a countdown, an optional
+  note and **Approve** / **Deny** (on the item, in its drawer and on the run's `/ai/<id>` page)
+- counts it in the header approvals chip, shows a toast and, if the tab is in the background, a desktop notification
+- sends the answer (and note) back to the agent, which goes on with exactly that action or skips it
+
+An ask nobody answers within `ASK_TIMEOUT` seconds (default 900, 30–86400) counts as denied; the agent then finishes
+the safe part and can still end with `needs_approval` below. A finished or cancelled run expires its open asks.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `LIVE_APPROVALS` | `1` | `0` turns live asks off (end-of-run approvals only) |
+| `ASK_TIMEOUT` | `900` | Seconds to wait for an answer before treating it as denied |
+
+Other agents and older boards (no `board.live_approvals` in the claim) keep the end-of-run flow.
+
+### End-of-run approvals
+
+Without live asks, a headless agent can't stop mid-run, so it asks at the end. When a fix needs one action the operator must OK
 (a production restart, a major upgrade), the agent prepares what is safe, then answers `needs_approval` with that one
 action on an `APPROVAL:` line. The board then:
 

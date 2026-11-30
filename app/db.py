@@ -74,6 +74,21 @@ CREATE TABLE IF NOT EXISTS ai_runs (
     finished REAL
 );
 CREATE INDEX IF NOT EXISTS ai_runs_key ON ai_runs(key, created);
+CREATE TABLE IF NOT EXISTS ai_asks (        -- live approvals: an AI run asks the operator mid-run and waits for the answer
+    id TEXT PRIMARY KEY,
+    rid TEXT NOT NULL,                       -- the run (for a combined bulk run: the lead run)
+    kind TEXT NOT NULL DEFAULT 'ask',        -- ask = the agent asks for an action (ask_operator) | tool = a tool call its CLI held for permission
+    tool TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL DEFAULT '',         -- what it wants to do (the command, the file, the action as written)
+    why TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT 'pending',   -- pending | approved | denied | expired
+    note TEXT NOT NULL DEFAULT '',           -- the operator's note with the answer
+    created REAL NOT NULL,
+    timeout REAL NOT NULL DEFAULT 0,         -- when the runner gives up waiting (epoch)
+    decided REAL,
+    decided_by TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ai_asks_rid ON ai_asks(rid, created);
 CREATE TABLE IF NOT EXISTS ai_briefs (      -- short AI summaries of a panel's data, typed out in the panel
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,                      -- the series it summarises (edge | traffic)
@@ -302,6 +317,7 @@ def prune(con, days=30):
     con.execute("DELETE FROM items WHERE state IN ('resolved','cleared') AND closed_at < ?", (cutoff,))
     con.execute("DELETE FROM item_history WHERE ts < ? AND key NOT IN (SELECT key FROM items)", (cutoff,))
     con.execute("DELETE FROM ai_runs WHERE created < ? AND key NOT IN (SELECT key FROM items)", (cutoff,))
+    con.execute("DELETE FROM ai_asks WHERE rid NOT IN (SELECT id FROM ai_runs)")
     con.execute("DELETE FROM ai_briefs WHERE created < ?", (time.time() - 86400,))
 
 

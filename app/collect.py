@@ -704,16 +704,70 @@ def proxmox(con, start, end):
                                "guests": sorted(guests, key=lambda g: g["vmid"]), "backups_failed": failed})
 
 
+_WDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+
+def backup_interval_h(schedule):
+    """Hours between runs of a PVE calendar event, roughly: weekday lists/ranges ("sat", "mon..fri", "mon,thu"),
+    a day of month ("*-*-01" / "monthly") or daily for everything else."""
+    s = (schedule or "").lower()
+    if "monthly" in s or re.search(r"\*-\*-\d", s) or re.search(r"\b\d{1,2}-\d{1,2}\b", s):
+        return 31 * 24
+    if "weekly" in s:
+        return 168
+    days = set()
+    for a, b in re.findall(r"\b(mon|tue|wed|thu|fri|sat|sun)\w*(?:\.\.(mon|tue|wed|thu|fri|sat|sun)\w*)?", s):
+        i, j = _WDAYS.index(a), _WDAYS.index(b or a)
+        days.update(_WDAYS[k % 7] for k in range(i, (j if j >= i else j + 7) + 1))
+    if not days:
+        return 24
+    idx = sorted(_WDAYS.index(d) for d in days)
+    return 24 * max((b - a) % 7 or 7 for a, b in zip(idx, idx[1:] + idx[:1]))  # longest gap, e.g. mon..fri = 72 h
+
+
+def backup_job_guests(job, guests):
+    """vmids a backup job covers: its vmid list, or every guest (optionally on one node) minus `exclude` for all=1."""
+    if job.get("all"):
+        ex = {int(x) for x in re.findall(r"\d+", str(job.get("exclude") or ""))}
+        return {v for v, g in guests.items() if v not in ex and (not job.get("node") or g.get("node") == job["node"])}
+    return {int(x) for x in re.findall(r"\d+", str(job.get("vmid") or ""))}
+
+
+def backup_overrides(raw):
+    """proxmox.backup_stale_overrides: ["name-or-vmid=hours", ...] → {key: hours}."""
+    out = {}
+    for e in raw or []:
+        k, _, h = str(e).partition("=")
+        try:
+            out[k.strip().lower()] = float(h)
+        except ValueError:
+            continue
+    return out
+
+
 def backups(con, start, end):
-    """Backup jobs, newest backup per guest, guests no job covers. Items: no jobs / uncovered guests / stale backups."""
+    """Backup jobs, newest backup per guest, guests no job covers. Items: no jobs / one per uncovered guest / stale
+    backups. A guest's stale limit follows its most frequent job: backup_stale_hours is for daily jobs, a weekly job
+    gets 168 h plus the same slack; backup_stale_overrides pins it per guest. Knowns cover per-guest items by name."""
     if not PVE or not (PVE.get("backups", True)):
         return
     stale_h = float(PVE.get("backup_stale_hours") or 48)
+    overrides = backup_overrides(PVE.get("backup_stale_overrides"))
     pv = db.kv_get(con, "proxmox") or {}
     guests = {g["vmid"]: dict(g, last=None, size=None, count=0) for g in pv.get("guests") or []}
     jobs = [{"id": j.get("id"), "enabled": j.get("enabled", 1) not in (0, "0"), "schedule": j.get("schedule") or j.get("starttime"),
              "storage": j.get("storage"), "all": bool(j.get("all")), "vmid": j.get("vmid") or "",
+             "exclude": j.get("exclude") or "", "node": j.get("node"), "comment": j.get("comment") or "",
              "next": j.get("next-run")} for j in pve_get("/cluster/backup")]
+    for j in jobs:
+        j["every_h"] = backup_interval_h(j["schedule"])
+        if not j["enabled"]:
+            continue
+        for v in backup_job_guests(j, guests):
+            if v in guests:
+                g = guests[v]
+                g["every_h"] = min(g.get("every_h") or 1e9, j["every_h"])
+                g.setdefault("jobs", []).append(j["id"])
     seen_shared = set()
     for st in pve_get("/storage"):
         if "backup" not in (st.get("content") or ""):
@@ -742,17 +796,26 @@ def backups(con, start, end):
         db.upsert_item(con, "backup:no-jobs", "backups", f"No Proxmox backup jobs: {len(uncovered)} guests never backed up",
                        "Datacenter → Backup has no enabled job. Add a vzdump job covering the guests.",
                        "warning", kind="condition")
-    elif uncovered:
-        active.add("backup:uncovered")
-        names = ", ".join(sorted(guests[v]["name"] for v in uncovered if v in guests))
-        db.upsert_item(con, "backup:uncovered", "backups", f"{len(uncovered)} guests aren't in any backup job",
-                       names, "warning", kind="condition")
+    else:
+        for v in sorted(uncovered):
+            g = guests.get(v)
+            if not g:
+                continue
+            key = f"backup:uncovered:{g['name']}"
+            active.add(key)
+            db.upsert_item(con, key, "backups", f"{g['name']} isn't in any backup job",
+                           f"{g['type']} {v} on {g['node']} has no backup job. If that's on purpose, add a Known "
+                           f"matching `{g['name']}` and it moves to Expected.", "warning", kind="condition")
+    now = time.time()
     for g in guests.values():
-        if g["covered"] and (not g["last"] or g["last"] < time.time() - stale_h * 3600):
+        g["stale_h"] = overrides.get(g["name"].lower()) or overrides.get(str(g["vmid"])) or \
+            max(stale_h, (g.get("every_h") or 24) + stale_h - 24)
+        if g["covered"] and (not g["last"] or g["last"] < now - g["stale_h"] * 3600):
             key = f"backup:stale:{g['name']}"
             active.add(key)
-            db.upsert_item(con, key, "backups", f"No backup of {g['name']} in {stale_h:g} h",
-                           f"{g['type']} {g['vmid']} on {g['node']} is in a backup job but the newest backup is "
+            db.upsert_item(con, key, "backups", f"No backup of {g['name']} in {g['stale_h']:g} h",
+                           f"{g['type']} {g['vmid']} on {g['node']} is in backup job {', '.join(g.get('jobs') or []) or '?'} "
+                           f"but the newest backup is "
                            f"{'missing' if not g['last'] else dt.datetime.fromtimestamp(g['last']).strftime('%Y-%m-%d %H:%M')}.",
                            "warning", kind="condition")
     db.clear_conditions(con, "backups", active)

@@ -18,6 +18,8 @@ Config (environment, or a KEY=VALUE file passed with --env; `python3 setup.py ru
   RUN_TIMEOUT        seconds per run (default 3600)
   POLL_SECONDS       default 10
   CA_BUNDLE          CA file if the board uses a private CA; INSECURE_TLS=1 skips verification (not recommended)
+  LIVE_APPROVALS     AGENT=claude: 1 (default) = the agent asks on the board mid-run and waits; 0 = only end-of-run asks
+  ASK_TIMEOUT        seconds a live question waits for an answer before it counts as denied (default 900)
 """
 import argparse
 import fcntl
@@ -138,8 +140,30 @@ ASK_RULE = """6. If one concrete action you couldn't take under rule 3 would fix
 """
 
 
+LIVE_RULE = """6. For anything rule 3 stops you from doing, ask the operator right away instead of stopping: call the `ask_operator`
+   tool (logwatch MCP server) with the exact action (host, path, command, what you back up first) and why. It waits
+   until the operator answers on the board. approved: do exactly that action, nothing more, and verify it. denied or
+   no answer: don't do it; go on with what's safe, or end. One action per question, not a menu. If something still
+   needs the operator at the end, answer `needs_approval` with that action on the APPROVAL line.
+"""
+
+
+def live(job):
+    """Can this run ask the operator mid-run? (claude only: its CLI takes the MCP server + permission prompt tool)"""
+    b = job.get("board") or (job.get("runs") or [{}])[0].get("board") or {}
+    return (bool(b.get("live_approvals")) and os.environ.get("AGENT", "claude") == "claude"
+            and os.environ.get("LIVE_APPROVALS", "1") != "0")
+
+
 def ask_rule(job):
+    if live(job):
+        return LIVE_RULE
     return ASK_RULE if (job.get("board") or {}).get("approvals") else ""
+
+
+def headless(job):
+    return ("this is a headless run, but you can ask the operator with the `ask_operator` tool and wait for the answer."
+            if live(job) else "this is a headless run: you cannot ask questions and nobody will answer mid-run.")
 
 
 def approved(job):
@@ -158,7 +182,7 @@ def prompt(job):
     b = job.get("board") or {}
     return f"""You are resolving an incident from {b.get('title') or 'Logwatch Dashboard'}, a monitoring board for the operator's
 network. {job.get('who') or 'The operator'} started this with the board's "Resolve with AI" button and can read your
-transcript live on the board, but this is a headless run: you cannot ask questions and nobody will answer mid-run.
+transcript live on the board; {headless(job)}
 
 {incident(job)}{knowns(job)}{notes()}{approved(job)}
 {RULES.format(scope="this incident", items="the item", ask=ask_rule(job))}
@@ -182,8 +206,7 @@ Changed: <what you changed, where; or "nothing" and why>
 Verified: <how you checked; or what the operator must do>""" for n in range(1, len(runs) + 1))
     return f"""You are resolving {len(runs)} incidents from {b.get('title') or 'Logwatch Dashboard'}, a monitoring board for the
 operator's network. {job.get('who') or 'The operator'} selected them together and started this with the board's "Resolve
-with AI" button; they can read your transcript live on the board, but this is a headless run: you cannot ask questions
-and nobody will answer mid-run.
+with AI" button; they can read your transcript live on the board; {headless(job)}
 
 Work on them together: incidents that share a cause (same host, same storage, same service) should be investigated and
 fixed once, not {len(runs)} times. Then check each incident on its own.
@@ -338,7 +361,117 @@ class AgentError(Exception):
     pass
 
 
-VERSION = "2.10.0"
+# --- live approvals: stdio MCP server the agent CLI starts (`runner.py --mcp <run id>`) -----------------------------
+
+ASK_TOOL = {"name": "ask_operator", "description": (
+    "Ask the operator for approval of one concrete action you may not take on your own (production change or restart, "
+    "anything destructive or hard to reverse, outward-facing, beyond the incident, credentials). Blocks until they answer "
+    "on the board. Returns approved or denied (with their note); no answer in time counts as denied."),
+    "inputSchema": {"type": "object", "required": ["action", "why"], "properties": {
+        "action": {"type": "string", "description": "exactly what you will do, specific enough to run as written"},
+        "why": {"type": "string", "description": "why it's needed and what it should fix"}}}}
+PERM_TOOL = {"name": "permission", "description": "Permission prompt for tool calls (used by the CLI, not called directly).",
+             "inputSchema": {"type": "object", "properties": {"tool_name": {"type": "string"}, "input": {"type": "object"},
+                                                              "tool_use_id": {"type": "string"}}}}
+
+
+def ask_board(board, rid, kind, tool, action, why):
+    """Post a live question and wait for the answer: (approved?, note)."""
+    tmo = int(os.environ.get("ASK_TIMEOUT", "900"))
+    aid = board.post(f"/api/runner/ask/{rid}", {"kind": kind, "tool": tool, "action": trim(action, 4000), "why": trim(why, 1000),
+                                                "timeout": tmo})["id"]
+    end = time.time() + tmo
+    while time.time() < end:
+        time.sleep(2)
+        try:
+            a = board.post(f"/api/runner/ask/{rid}/{aid}")
+        except Exception as e:
+            log("ask poll failed:", e)
+            continue
+        if a["state"] != "pending":
+            return a["state"] == "approved", a.get("note") or ("" if a["state"] != "expired" else "the question expired")
+    try:
+        board.post(f"/api/runner/ask/{rid}/{aid}", {"cancel": True})
+    except Exception:
+        pass
+    return False, f"no answer within {tmo // 60} min"
+
+
+def describe(tool, inp):
+    """One readable line for a held tool call: the command for Bash, the path for edits, else the input as JSON."""
+    if not isinstance(inp, dict):
+        return str(inp)
+    for k in ("command", "file_path", "path", "url", "pattern"):
+        if inp.get(k):
+            return str(inp[k])
+    return json.dumps(inp)[:4000]
+
+
+def mcp_serve(rid):
+    board = Board(os.environ["LOGWATCH_URL"], os.environ["AI_RUNNER_TOKEN"])
+    out = threading.Lock()
+
+    def send(msg):
+        with out:
+            sys.stdout.write(json.dumps(msg) + "\n")
+            sys.stdout.flush()
+
+    def call(mid, name, args):
+        try:
+            if name == "ask_operator":
+                ok, note = ask_board(board, rid, "ask", "", args.get("action") or "", args.get("why") or "")
+                text = ("approved: do exactly that action now, nothing more" if ok else "denied: don't do it") + \
+                       (f". Operator's note: {note}" if note else "")
+            elif name == "permission":
+                tool, inp = args.get("tool_name") or "", args.get("input") or {}
+                if tool == "mcp__logwatch__ask_operator":
+                    ok, note = True, ""
+                else:
+                    ok, note = ask_board(board, rid, "tool", tool, describe(tool, inp), "the agent's CLI held this tool call for permission")
+                text = json.dumps({"behavior": "allow", "updatedInput": inp} if ok else
+                                  {"behavior": "deny", "message": "The operator denied this" + (f": {note}" if note else "")})
+            else:
+                return send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"unknown tool {name}"}})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": text}]}})
+        except Exception as e:
+            send({"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text", "text": f"board unreachable: {e}"}]}})
+
+    for line in sys.stdin:
+        try:
+            m = json.loads(line)
+        except ValueError:
+            continue
+        mid, meth = m.get("id"), m.get("method")
+        if mid is None:
+            continue   # notifications
+        if meth == "initialize":
+            send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": (m.get("params") or {}).get("protocolVersion") or "2025-06-18",
+                                                          "capabilities": {"tools": {}},
+                                                          "serverInfo": {"name": "logwatch", "version": VERSION}}})
+        elif meth == "tools/list":
+            send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [ASK_TOOL, PERM_TOOL]}})
+        elif meth == "tools/call":
+            pr = m.get("params") or {}
+            threading.Thread(target=call, args=(mid, pr.get("name"), pr.get("arguments") or {}), daemon=True).start()
+        elif meth == "ping":
+            send({"jsonrpc": "2.0", "id": mid, "result": {}})
+        else:
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"unknown method {meth}"}})
+
+
+def mcp_args(rid):
+    """Claude CLI flags for live approvals + the 0600 MCP config file (holds the token; deleted after the run)."""
+    env = {k: os.environ[k] for k in ("LOGWATCH_URL", "AI_RUNNER_TOKEN", "CA_BUNDLE", "INSECURE_TLS", "ASK_TIMEOUT") if os.environ.get(k)}
+    fd, path = tempfile.mkstemp(prefix="lw-mcp-", suffix=".json")
+    with os.fdopen(fd, "w") as f:
+        json.dump({"mcpServers": {"logwatch": {"type": "stdio", "command": sys.executable,
+                                               "args": [os.path.abspath(__file__), "--mcp", rid], "env": env}}}, f)
+    # =value form: --mcp-config and --allowedTools take several values and would swallow the prompt after them
+    return [f"--mcp-config={path}", "--permission-prompt-tool=mcp__logwatch__permission",
+            "--allowedTools=mcp__logwatch__ask_operator"], path
+
+
+VERSION = "2.11.0"
 READY = {"agent": "", "ready": True, "why": "", "version": VERSION, "at": 0.0}
 
 
@@ -384,7 +517,7 @@ def run(board, job):
     group = job.get("kind") == "group"
     text = group_prompt(job) if group else prompt(job)
     log("start", rid, f"group of {len(job['runs'])}" if group else job["key"], agent)
-    tr, err, pf = Transcript(), "", None
+    tr, err, pf, mcpf = Transcript(), "", None, None
     if agent == "command":
         if not os.environ.get("AGENT_CMD"):
             raise AgentError("AGENT=command needs AGENT_CMD")
@@ -402,8 +535,14 @@ def run(board, job):
         if agent not in ADAPTERS:
             raise AgentError(f"unknown AGENT {agent!r}: use {', '.join(ADAPTERS)} or command")
         build, parser = ADAPTERS[agent]
-        argv = build(os.environ.get("AGENT_BIN"), [x.replace("{run_id}", rid) for x in shlex.split(os.environ.get("AGENT_EXTRA_ARGS", ""))], text)
-        p = subprocess.Popen(argv, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+        extra = [x.replace("{run_id}", rid) for x in shlex.split(os.environ.get("AGENT_EXTRA_ARGS", ""))]
+        penv = None
+        if live(job):   # the agent asks on the board mid-run (ask_operator + held tool calls) and waits for the answer
+            flags, mcpf = mcp_args(rid)
+            extra = flags + extra
+            penv = dict(os.environ, MCP_TOOL_TIMEOUT=str((int(os.environ.get("ASK_TIMEOUT", "900")) + 60) * 1000))
+        argv = build(os.environ.get("AGENT_BIN"), extra, text)
+        p = subprocess.Popen(argv, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, env=penv)
     board.post(f"/api/runner/start/{rid}")
     errbuf = []
     threading.Thread(target=lambda: errbuf.append(p.stderr.read()), daemon=True).start()
@@ -440,8 +579,9 @@ def run(board, job):
         p.wait()
     finally:
         killer.cancel()
-        if pf:
-            os.unlink(pf.name)
+        for f in (pf.name if pf else None, mcpf):
+            if f:
+                os.unlink(f)
     if timed_out:
         err = f"stopped after {timeout // 60} min. " + err
     if parser is None:
@@ -520,7 +660,10 @@ def main():
     ap.add_argument("--env", help="KEY=VALUE file (e.g. the one `setup.py runner-env` wrote)")
     ap.add_argument("--once", action="store_true", help="claim and run queued jobs once, then exit")
     ap.add_argument("--lock", help="single-instance lock file (default: <env>.lock); a second runner exits quietly")
+    ap.add_argument("--mcp", metavar="RUN_ID", help=argparse.SUPPRESS)   # internal: live-approvals MCP server for one run
     a = ap.parse_args()
+    if a.mcp:
+        return mcp_serve(a.mcp)
     if a.env:
         load_env(a.env)
     lock = a.lock or (a.env + ".lock" if a.env else None)
