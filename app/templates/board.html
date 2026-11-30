@@ -2108,7 +2108,7 @@ return f(u.pathname,Object.assign({},o,{method:"POST",headers:{"Content-Type":"a
 <div class="card list" style="margin-top:8px"><div class="scroll tall" style="border:0"><table class="rows">
   <thead><tr><th>Guest</th><th>Node</th><th>Job</th><th>Newest backup</th><th style="text-align:right">Size</th><th style="text-align:right">Copies</th></tr></thead>
   <tbody>{% for g in bk.guests %}
-  {% set stale = g.covered and (not g.last or g.last < now - 172800) %}
+  {% set stale = g.covered and (not g.last or g.last < now - (g.stale_h or 48) * 3600) %}
   <tr data-kind="Backup" data-title="{{ g.name }}" data-sub="{{ g.type }} {{ g.vmid }} · {{ ('last ' ~ g.last|age ~ ' ago') if g.last else 'never backed up' }}"
       data-q='{{ {"guest": g.name, "node": g.node, "covered": "yes" if g.covered else "no", "age": ((now - g.last) / 3600)|round|int if g.last else -1, "id": g.vmid|string}|tojson }}'>
     <td class="nw"><span class="dot {{ 'bad' if stale else ('ok' if g.covered and g.last else 'warning') }}"></span><b style="font-weight:550">{{ g.name }}</b> <span class="meta num">{{ g.type }} {{ g.vmid }}</span></td>
@@ -2116,7 +2116,7 @@ return f(u.pathname,Object.assign({},o,{method:"POST",headers:{"Content-Type":"a
     <td>{{ "yes" if g.covered else "—" }}</td>
     <td class="num nw">{% if g.last %}{{ g.last|dtime }} <span class="meta">· {{ g.last|age }} ago · {{ g.where }}</span>{% else %}<span class="meta">never</span>{% endif %}</td>
     <td class="num" style="text-align:right">{{ g.size|hsize if g.size else "—" }}</td>
-    <td class="num" style="text-align:right">{{ g.count or "—" }}</td>
+    <td class="num" style="text-align:right"{% if g.src == "tasks" %} title="Successful backups in the last 40 days (from vzdump task logs; the Proxmox token can't list backup files)"{% endif %}>{{ g.count or "—" }}</td>
   </tr>{% endfor %}</tbody></table></div></div>
 </details>
 {% endif %}

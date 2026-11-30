@@ -745,6 +745,61 @@ def backup_overrides(raw):
     return out
 
 
+VZ_UNITS = {"B": 1, "KB": 1 << 10, "MB": 1 << 20, "GB": 1 << 30, "TB": 1 << 40, "KIB": 1 << 10, "MIB": 1 << 20, "GIB": 1 << 30, "TIB": 1 << 40}
+
+
+def vzdump_log(lines):
+    """Per guest from one vzdump task log: (vmid, ok, size bytes, storage)."""
+    out, cur = [], None
+    for t in lines:
+        m = re.search(r"Starting Backup of VM (\d+)", t)
+        if m:
+            cur = {"vmid": int(m.group(1)), "size": None, "where": None}
+            continue
+        if cur is None:
+            continue
+        m = re.search(r"creating (?:vzdump )?archive '(?:/mnt/pve/([^/']+)/)?", t)
+        if m and m.group(1):
+            cur["where"] = m.group(1)
+        m = re.search(r"archive file size: ([\d.]+)\s*([KMGT]i?B|B)", t, re.I)
+        if m:
+            cur["size"] = int(float(m.group(1)) * VZ_UNITS.get(m.group(2).upper(), 1))
+        m = re.search(r"Finished Backup of VM (\d+)", t)
+        if m and int(m.group(1)) == cur["vmid"]:
+            out.append([cur["vmid"], 1, cur["size"], cur["where"]])
+            cur = None
+            continue
+        if re.search(r"ERROR: Backup of VM (\d+) failed", t):
+            out.append([cur["vmid"], 0, None, cur["where"]])
+            cur = None
+    return out
+
+
+def vzdump_history(con, nodes, days=40):
+    """Successful backups per guest from vzdump task logs. Needs only Sys.Audit: storage content hides backup volumes
+    from tokens without VM.Backup (e.g. PVEAuditor). Parsed logs are cached per task in kv vzdump_seen."""
+    seen = db.kv_get(con, "vzdump_seen", {}) or {}
+    since, keep = int(time.time()) - days * 86400, {}
+    for n in nodes:
+        try:
+            tasks = pve_get(f"/nodes/{n}/tasks?typefilter=vzdump&limit=500&since={since}")
+        except httpx.HTTPError:
+            continue
+        for t in tasks:
+            up = t.get("upid")
+            if not up or not t.get("endtime"):
+                continue  # still running
+            if up not in seen:
+                try:
+                    seen[up] = {"start": t.get("starttime") or 0, "g": vzdump_log(l.get("t", "") for l in
+                                                                              pve_get(f"/nodes/{n}/tasks/{up}/log?limit=100000"))}
+                except httpx.HTTPError:
+                    continue
+            keep[up] = seen[up]
+    db.kv_set(con, "vzdump_seen", keep)
+    return keep
+
+
 def backups(con, start, end):
     """Backup jobs, newest backup per guest, guests no job covers. Items: no jobs / one per uncovered guest / stale
     backups. A guest's stale limit follows its most frequent job: backup_stale_hours is for daily jobs, a weekly job
@@ -787,6 +842,16 @@ def backups(con, start, end):
                 g["count"] += 1
                 if (b.get("ctime") or 0) > (g["last"] or 0):
                     g["last"], g["size"], g["where"] = b["ctime"], b.get("size"), st["storage"]
+    if not any(g["count"] for g in guests.values()):   # token can't see backup volumes: fall back to vzdump task logs
+        for t in vzdump_history(con, [x["name"] for x in pv.get("nodes") or [] if x["online"]]).values():
+            for vmid, ok, size, where in t["g"]:
+                g = guests.get(vmid)
+                if g is None or not ok:
+                    continue
+                g["count"] += 1
+                g["src"] = "tasks"
+                if t["start"] > (g["last"] or 0):
+                    g["last"], g["size"], g["where"] = t["start"], size, where or "?"
     uncovered = {g["vmid"] for g in pve_get("/cluster/backup-info/not-backed-up")}
     for g in guests.values():
         g["covered"] = g["vmid"] not in uncovered
