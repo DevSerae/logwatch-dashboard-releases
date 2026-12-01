@@ -1626,6 +1626,12 @@ return f(u.pathname,Object.assign({},o,{method:"POST",headers:{"Content-Type":"a
   html:not(.noglass) .drawer, html:not(.noglass) #cust { background:var(--acrylic); backdrop-filter:var(--blur); -webkit-backdrop-filter:var(--blur); border-left-color:var(--stroke2); }
   html:not(.noglass) #cust .cgrp { background:var(--card); border-color:var(--stroke); }
   html:not(.noglass) .scrim, html:not(.noglass) #custscrim, html:not(.noglass) .mscrim { background:rgba(0,0,0,.3); backdrop-filter:blur(3px); }
+  /* settings sheet: a full-page scrim blur + re-blurring the sheet every frame of its slide ran ~20 fps on laptops, so
+     the scrim only tints and the sheet is solid while it moves (.mv), then fades back to Acrylic once it has settled */
+  html:not(.noglass) #custscrim { background:rgba(0,0,0,.36); backdrop-filter:none; }
+  html:not(.noglass) #cust { transition:transform .3s var(--acc), background-color .3s var(--easy); }
+  html:not(.noglass) #cust.on { transition:transform .38s var(--dec), background-color .3s var(--easy); }
+  html:not(.noglass) #cust.mv { background-color:var(--side); backdrop-filter:none; -webkit-backdrop-filter:none; }
   html[data-theme="light"]:not(.noglass) .scrim, html[data-theme="light"]:not(.noglass) #custscrim, html[data-theme="light"]:not(.noglass) .mscrim { background:rgba(255,255,255,.3); }
   html:not(.noglass) dialog::backdrop { background:rgba(0,0,0,.32); backdrop-filter:blur(3px); }
   html:not(.noglass) .mdlg { background:var(--acrylic); backdrop-filter:var(--blur); -webkit-backdrop-filter:var(--blur); border-color:var(--stroke2); }
@@ -6310,7 +6316,8 @@ const stabList = p => (p.dataset.stabs || "").split(",").filter(Boolean).map(x =
   }
   document.addEventListener("click", e => { const b = e.target.closest("[data-rboot]"); if (b && !b.disabled) rboot(); });
   function custOpen(on) {
-    const c = $("#cust"); c.classList.toggle("on", on); $("#custscrim").classList.toggle("on", on); c.setAttribute("aria-hidden", on ? "false" : "true");
+    const c = $("#cust"); c.classList.add("mv"); clearTimeout(c._mv); c._mv = setTimeout(() => c.classList.remove("mv"), on ? 900 : 350);
+    c.classList.toggle("on", on); $("#custscrim").classList.toggle("on", on); c.setAttribute("aria-hidden", on ? "false" : "true");
     if (on) { custRender(); c.querySelector(".cbody").scrollTop = 0; c.classList.add("enter"); clearTimeout(c._et); c._et = setTimeout(() => c.classList.remove("enter"), 900);
       setTimeout(() => { const f = c.querySelector("[data-custx]"); f && f.focus(); }, 50); }
   }
