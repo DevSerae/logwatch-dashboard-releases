@@ -20,6 +20,7 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt
 COPY app/ /app/
 COPY VERSION /app/VERSION
 COPY installer/schema.py /app/featureschema.py
+COPY ai-runner/runner.py /app/ai_runner.py
 COPY remote/linux/logwatch-wafctl remote/linux/logwatch-nfwafctl /app/
 WORKDIR /app
 USER lw

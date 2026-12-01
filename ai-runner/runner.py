@@ -20,22 +20,29 @@ Config (environment, or a KEY=VALUE file passed with --env; `python3 setup.py ru
   CA_BUNDLE          CA file if the board uses a private CA; INSECURE_TLS=1 skips verification (not recommended)
   LIVE_APPROVALS     AGENT=claude: 1 (default) = the agent asks on the board mid-run and waits; 0 = only end-of-run asks
   ASK_TIMEOUT        seconds a live question waits for an answer before it counts as denied (default 900)
+  AUTO_UPDATE        1 (default) = when the board is newer, fetch its runner.py, check it and restart into it while idle;
+                     0 = never. Over plain HTTP only to a private/overlay address, unless AUTO_UPDATE=force
 """
 import argparse
 import fcntl
+import hashlib
+import ipaddress
 import json
 import os
 import queue
 import re
 import shlex
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 from pathlib import Path
 
 SECRET = re.compile(r"(?i)\b([\w.-]*(?:key|token|secret|passw(?:or)?d|pwd|auth)[\w.-]*\s*[=:]\s*)(\"?)[^\s\"']{6,}")
@@ -471,7 +478,7 @@ def mcp_args(rid):
             "--allowedTools=mcp__logwatch__ask_operator"], path
 
 
-VERSION = "3.2.0"
+VERSION = "3.3.0"
 READY = {"agent": "", "ready": True, "why": "", "version": VERSION, "at": 0.0}
 
 
@@ -655,6 +662,78 @@ def brief(board, job):
     log("brief done", bid, err or "ok")
 
 
+# --- self-update --------------------------------------------------------------------------------------------------
+
+UPDATE = {"err": "", "at": 0.0, "off": ""}
+
+
+def vt(v):
+    return tuple(int(x) for x in re.findall(r"\d+", str(v))[:3]) or (0,)
+
+
+def update_off(url):
+    """Why self-update is off for this board URL ("" = on). The new code runs as this user, so it must not come over a
+    network where someone could swap it: plain HTTP is only trusted to loopback, private and overlay addresses."""
+    mode = os.environ.get("AUTO_UPDATE", "1").strip().lower()
+    if mode in ("0", "no", "off", "false"):
+        return "AUTO_UPDATE=0"
+    u = urlsplit(url)
+    if u.scheme == "https" or mode == "force":
+        return ""
+    try:
+        addrs = {ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(u.hostname, None)}
+    except (OSError, ValueError) as e:
+        return f"can't resolve {u.hostname}: {e}"
+    cgnat = ipaddress.ip_network("100.64.0.0/10")   # Tailscale, NetBird, …
+    if addrs and all(a.is_loopback or a.is_private or a in cgnat for a in addrs):
+        return ""
+    return "plain HTTP to a public address (use https, or AUTO_UPDATE=force)"
+
+
+def self_update(board, argv):
+    """Replaces this file with the board's runner.py when the board's is newer, then restarts in place (same pid, so
+    systemd/pm2/flock wrappers don't notice). Only called while no run or brief is active. Any failure keeps the
+    current version running and is reported to the board."""
+    UPDATE["at"] = time.time()
+    try:
+        r = board.post("/api/runner/update", {"have": VERSION}, timeout=60)
+        if not r or not r.get("code"):
+            UPDATE["err"] = ""
+            return
+        new, code = str(r.get("version") or ""), r["code"]
+        if vt(new) <= vt(VERSION):
+            return
+        if hashlib.sha256(code.encode()).hexdigest() != r.get("sha256"):
+            raise RuntimeError("download is damaged (sha256 mismatch)")
+        if f'VERSION = "{new}"' not in code:
+            raise RuntimeError(f"the board's runner.py doesn't say it is {new}")
+        me = Path(os.path.abspath(__file__))
+        tmp = me.with_name(f".{me.name}.new")
+        tmp.write_text(code)
+        try:
+            compile(code, str(me), "exec")
+            # imports + argument parsing work in the new file before we commit to it
+            t = subprocess.run([sys.executable, str(tmp), "--help"], capture_output=True, text=True, timeout=60,
+                               stdin=subprocess.DEVNULL)
+            if t.returncode:
+                raise RuntimeError("new runner.py doesn't start: " + trim((t.stderr or t.stdout).strip()[-300:], 300))
+            os.chmod(tmp, me.stat().st_mode & 0o7777)
+            shutil.copy2(me, me.with_name(f"{me.name}.bak-{VERSION}"))
+            os.replace(tmp, me)
+        finally:
+            tmp.unlink(missing_ok=True)
+        log(f"updated {VERSION} -> {new} from the board, restarting")
+        sys.stdout.flush()
+        os.execv(sys.executable, [sys.executable, str(me)] + argv)
+    except urllib.error.HTTPError as e:
+        UPDATE["err"] = "" if e.code == 404 else f"self-update failed: {e}"[:300]   # 404: board from before 3.3.0
+        if UPDATE["err"]:
+            log(UPDATE["err"])
+    except Exception as e:
+        UPDATE["err"] = f"self-update failed: {e}"[:300]
+        log(UPDATE["err"])
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--env", help="KEY=VALUE file (e.g. the one `setup.py runner-env` wrote)")
@@ -682,6 +761,18 @@ def main():
     poll = int(os.environ.get("POLL_SECONDS", "10"))
     log("runner up, pid", os.getpid(), "agent", os.environ.get("AGENT", "claude"))
     runs, active = queue.Queue(), set()
+    UPDATE["off"] = update_off(url)
+    if UPDATE["off"] and not a.once:
+        log("self-update off:", UPDATE["off"])
+    every = int(os.environ.get("UPDATE_SECONDS", "300"))
+    briefs = [0]
+
+    def counted(fn, *args):
+        briefs[0] += 1
+        try:
+            fn(*args)
+        finally:
+            briefs[0] -= 1
 
     def worker():  # "Resolve with AI" runs, one at a time; briefs get their own threads meanwhile
         while True:
@@ -703,9 +794,14 @@ def main():
         try:
             if time.time() - READY["at"] > 600:
                 readiness()
-            for job in board.post("/api/runner/claim", {**{k: READY[k] for k in ("agent", "ready", "why", "version")}, "groups": 1}) or []:
+            wait = 3600 if UPDATE["err"] else every   # after a failure, retry hourly instead of filling the log
+            if not a.once and not UPDATE["off"] and not active and not briefs[0] and time.time() - UPDATE["at"] > wait:
+                self_update(board, sys.argv[1:])   # idle: nothing can be claimed between this and the restart
+            info = {**{k: READY[k] for k in ("agent", "ready", "why", "version")}, "groups": 1,
+                    "autoupdate": not UPDATE["off"], "update_off": UPDATE["off"], "update_err": UPDATE["err"]}
+            for job in board.post("/api/runner/claim", info) or []:
                 if job.get("kind") == "brief":
-                    threading.Thread(target=brief, args=(board, job), daemon=True).start()
+                    threading.Thread(target=counted, args=(brief, board, job), daemon=True).start()
                 elif job["id"] not in active:
                     active.add(job["id"])
                     runs.put(job)

@@ -1204,7 +1204,9 @@ async def runner_claim(request: Request):
         if isinstance(info, dict) and info.get("agent"):
             db.kv_set(con, "ai_runner", {"agent": str(info["agent"])[:40], "ready": info.get("ready") is not False,
                                          "why": str(info.get("why") or "")[:300], "version": str(info.get("version") or "")[:20],
-                                         "groups": bool(info.get("groups"))})
+                                         "groups": bool(info.get("groups")), "autoupdate": bool(info.get("autoupdate")),
+                                         "update_off": str(info.get("update_off") or "")[:200],
+                                         "update_err": str(info.get("update_err") or "")[:300]})
         briefs = [{"kind": "brief", "id": b["id"], "prompt": b["prompt"]}
                   for b in con.execute("SELECT id, prompt FROM ai_briefs WHERE state='queued' ORDER BY created")]
         for b in briefs:
@@ -1242,6 +1244,37 @@ async def runner_claim(request: Request):
                 jobs.append(by[r["grp"]])
         out = [j if j.get("kind") != "group" or len(j["runs"]) > 1 else j["runs"][0] for j in jobs]
     return briefs + out
+
+
+RUNNER_SRC = [Path(__file__).with_name("ai_runner.py"), Path(__file__).parent.parent / "ai-runner" / "runner.py"]
+
+
+def runner_code():
+    """(version, sha256, code) of the runner.py shipped with this board, or None."""
+    p = next((p for p in RUNNER_SRC if p.exists()), None)
+    if not p:
+        return None
+    code = p.read_text()
+    m = re.search(r'^VERSION = "([^"]+)"', code, re.M)
+    return (m.group(1), hashlib.sha256(code.encode()).hexdigest(), code) if m else None
+
+
+@app.post("/api/runner/update")
+async def runner_update(request: Request):
+    """Self-update for runners from 3.3.0: they send {have: VERSION}; the code comes back only when this board's
+    runner.py is newer (never a downgrade). Same token as claim."""
+    runner_auth(request)
+    try:
+        have = str((await request.json() or {}).get("have") or "")
+    except (ValueError, AttributeError):
+        have = ""
+    rc = runner_code()
+    if not rc:
+        return {"version": "", "code": ""}
+    v, sha, code = rc
+    if updates.vt(v) <= updates.vt(have):
+        return {"version": v, "code": ""}
+    return {"version": v, "sha256": sha, "code": code}
 
 
 @app.post("/api/runner/brief/{bid}")

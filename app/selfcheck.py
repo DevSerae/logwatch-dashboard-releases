@@ -137,10 +137,18 @@ def runner(con):
     if not a:
         info = db.kv_get(con, "ai_runner", {}) or {}
         v = info.get("version")
-        if v and v != updates.current():
-            return _r(WARN, f"The AI runner is on {v}, the board on {updates.current()}.",
-                      [{"text": "On the runner machine, replace runner.py with this board's ai-runner/runner.py and restart it:",
-                        "cmd": features.RUNNER_SVC}])
+        if v and updates.vt(v) < updates.vt(updates.current()):
+            fix = [{"text": "On the runner machine, replace runner.py with this board's ai-runner/runner.py and restart it:",
+                    "cmd": features.RUNNER_SVC}]
+            if info.get("update_err"):
+                return _r(WARN, f"The AI runner is on {v}, the board on {updates.current()}, and it couldn't update "
+                                f"itself: {info['update_err']}", fix)
+            if info.get("autoupdate"):
+                return _r(OK, f"AI runner online ({v}); it updates itself to {updates.current()} within 5 minutes once idle.")
+            why = f" Self-update is off: {info['update_off']}." if info.get("update_off") else ""
+            return _r(WARN, f"The AI runner is on {v}, the board on {updates.current()}.{why}", fix + (
+                [] if info.get("update_off") else
+                [{"text": "From 3.3.0 the runner updates itself from the board, so this is the last manual update."}]))
         return _r(OK, "AI runner online" + (f" ({v})." if v else "."))
     return _r(WARN if a[0] == "setup" else FAIL, a[1], a[2])
 

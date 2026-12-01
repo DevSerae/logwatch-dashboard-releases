@@ -37,6 +37,18 @@ The runner only makes outbound HTTP(S) calls to the board. It needs:
    If the runner reaches the board over a VPN/overlay (Tailscale, NetBird, …), use the board's overlay address in
    `LOGWATCH_URL` and make sure `board.allow_cidrs` includes the runner's address.
 
+## Updates
+
+From 3.3.0 the runner keeps itself on the board's version. Every 5 minutes, while no run or brief is active, it asks
+the board for its `runner.py`. When the board's is newer, the runner checks the download (sha256, compiles,
+`--help` starts), keeps the old file as `runner.py.bak-<version>`, swaps it in and restarts in place (same pid, so
+systemd, pm2 and lock files carry on). If that fails it keeps running the old version, retries hourly and the board's
+self-check shows why. Common cause: the runner's user can't write to the folder `runner.py` is in.
+
+- Over plain HTTP it only updates from a loopback, private or overlay (100.64.0.0/10: Tailscale, NetBird) address,
+  since the new code runs as the runner's user. Use https, or set `AUTO_UPDATE=force` if you trust the path.
+- `AUTO_UPDATE=0` turns it off; then copy `runner.py` by hand after board updates. It never downgrades.
+
 ## Agents
 
 | `AGENT=` | Command run | Default autonomy |
