@@ -8,8 +8,9 @@
 # Writes  data/update-status.json   {state, version, message, at}
 #         data/updater.json         heartbeat (the board disables its Update button without it)
 #         /var/log/logwatch-update-<version>.log, backups in /var/backups/logwatch-dashboard (last 3)
-# The release always comes from LW_RELEASES in /etc/default/logwatch-dashboard (default: the public releases repo),
-# never from the request, and must match its SHA256SUMS. Before updating, code + config are backed up to
+# The release always comes from LW_RELEASES in /etc/default/logwatch-dashboard (default: this build's release channel),
+# never from the request, and must match its SHA256SUMS. A private releases repo needs LW_GITHUB_TOKEN there too
+# (fine-grained, read-only Contents on that repo): assets then come through the GitHub API. Before updating, code + config are backed up to
 # /var/backups/logwatch-dashboard; if the board isn't healthy within 3 minutes the backup is restored and rebuilt.
 #
 # Manual run: sudo ./update.sh            (applies a due request, else just heartbeats)
@@ -25,7 +26,8 @@ if [ -z "${LW_UPD_COPY:-}" ]; then   # run from a copy: the update replaces this
 fi
 trap 'rm -f "$LW_UPD_COPY"' EXIT
 [ -r /etc/default/logwatch-dashboard ] && . /etc/default/logwatch-dashboard
-REPO="${LW_RELEASES:-https://github.com/DevSerae/logwatch-dashboard-releases}"
+REPO="${LW_RELEASES:-https://github.com/DevSerae/logwatch-dashboard-releases}"   # release channel (public build)
+TOKEN="${LW_GITHUB_TOKEN:-}"
 DATA="$DIR/data"
 REQ="$DATA/update-request.json"
 STATUS="$DATA/update-status.json"
@@ -161,8 +163,16 @@ echo "== $(date -Is) updating $cur -> $ver from $REPO"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp" "$LW_UPD_COPY"' EXIT
 base="$REPO/releases/download/v$ver"
 fail() { echo "!! $*"; status failed "$ver" "$*"; exit 1; }
-curl -fsSL -o "$tmp/lw.tar.gz" "$base/logwatch-dashboard-$ver.tar.gz" || fail "download failed"
-curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || fail "no SHA256SUMS in the release"
+get() {   # get <asset> <file>: public repo = plain download; with a token = the API's asset endpoint (works for private repos)
+  if [ -z "$TOKEN" ]; then curl -fsSL -o "$2" "$base/$1"; return; fi
+  local api="https://api.github.com/repos/${REPO#https://github.com/}" id
+  id="$(curl -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" "$api/releases/tags/v$ver" \
+        | $PY -c 'import json,sys; print(next((a["id"] for a in json.load(sys.stdin)["assets"] if a["name"] == sys.argv[1]), ""))' "$1")" || return 1
+  [ -n "$id" ] || return 1
+  curl -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: application/octet-stream" -o "$2" "$api/releases/assets/$id"
+}
+get "logwatch-dashboard-$ver.tar.gz" "$tmp/lw.tar.gz" || fail "download failed${TOKEN:+ (check LW_GITHUB_TOKEN)}"
+get SHA256SUMS "$tmp/SHA256SUMS" || fail "no SHA256SUMS in the release"
 want="$(awk -v f="logwatch-dashboard-$ver.tar.gz" '$2 == f || $2 == "*"f {print $1}' "$tmp/SHA256SUMS")"
 [ -n "$want" ] && [ "$(sha256sum "$tmp/lw.tar.gz" | cut -d' ' -f1)" = "$want" ] || fail "checksum mismatch"
 tar xzf "$tmp/lw.tar.gz" -C "$tmp"

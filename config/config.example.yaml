@@ -28,11 +28,12 @@ board:
   geoip: dbip                     # dbip (DB-IP Lite, no account) | maxmind (MAXMIND_* secrets) | off
 
 updates:
-  check: true                     # ask the public releases repo for new versions (every check_hours); the board prompts
+  check: true                     # ask the releases repo for new versions (every check_hours); the board prompts
   check_hours: 12
   auto: false                     # install new releases on their own at auto_at (the board's prompt can turn this on)
   auto_at: "03:00"                # local time; needs the host updater (install.sh sets up logwatch-update.path/.timer)
-  repo: DevSerae/logwatch-dashboard-releases   # only used for the check; the host updater has its own in /etc/default/logwatch-dashboard
+  # repo: owner/name             # default: this build's release channel. Only used for the check; the host updater has its
+                                  # own (LW_RELEASES in /etc/default/logwatch-dashboard). A private repo needs secret GITHUB_TOKEN
 
 victorialogs:
   url: http://victorialogs:9428   # the bundled container; point elsewhere to use your own VictoriaLogs

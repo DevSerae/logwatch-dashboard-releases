@@ -1,4 +1,8 @@
-"""Update checks against the public releases repo, and update requests for the host updater.
+"""Update checks against the releases repo, and update requests for the host updater.
+
+Release channel: builds from the private source repo check and update from that repo (needs a read-only GitHub token,
+secret GITHUB_TOKEN here and LW_GITHUB_TOKEN in /etc/default/logwatch-dashboard for update.sh); the public build is
+scrubbed to the public releases repo, which needs no token.
 
 The board never updates itself: it writes /data/update-request.json ({version, at}) when an admin clicks Update (now or
 scheduled), or when they allowed automatic updates. update.sh on the host (systemd logwatch-update.path/.timer, run as
@@ -15,10 +19,11 @@ from pathlib import Path
 import httpx
 
 import db
-from settings import DATA, section
+from settings import DATA, secret, section
 
 UPD = section("updates")
-REPO = str(UPD.get("repo") or "DevSerae/logwatch-dashboard-releases").strip("/")
+CHANNEL_REPO = "DevSerae/logwatch-dashboard-releases"   # release channel (public build)
+REPO = str(UPD.get("repo") or CHANNEL_REPO).strip("/")
 CHECK = UPD.get("check", True) is not False
 CHECK_HOURS = float(UPD.get("check_hours") or 12)
 AUTO_AT = str(UPD.get("auto_at") or "03:00")
@@ -60,11 +65,32 @@ def next_auto_at(now=None):
     return (t if t > now else t + dt.timedelta(days=1)).timestamp()
 
 
-def check():
-    """Worker job: ask GitHub for the latest release; queue it when automatic updates are allowed."""
-    r = httpx.get(f"https://api.github.com/repos/{REPO}/releases/latest", timeout=20, follow_redirects=True,
-                  headers={"Accept": "application/vnd.github+json", "User-Agent": "logwatch-dashboard/" + current()})
-    r.raise_for_status()
+def _headers():
+    h = {"Accept": "application/vnd.github+json", "User-Agent": "logwatch-dashboard/" + current()}
+    tok = secret("GITHUB_TOKEN") or str(UPD.get("token") or "")
+    if tok:
+        h["Authorization"] = f"Bearer {tok}"
+    return h
+
+
+def check(timeout=20):
+    """Ask GitHub for the latest release; queue it when automatic updates are allowed. Worker job, and the panel's
+    "Check now" (which waits for the answer). A failed check is kept so the panel can say why."""
+    try:
+        r = httpx.get(f"https://api.github.com/repos/{REPO}/releases/latest", timeout=timeout, follow_redirects=True, headers=_headers())
+        r.raise_for_status()
+    except Exception as e:
+        code = getattr(getattr(e, "response", None), "status_code", 0)
+        why = ("the repo is private or missing: set a read-only GITHUB_TOKEN" if code == 404 and REPO == CHANNEL_REPO
+               else "GitHub refused the token (expired?)" if code in (401, 403) and "Authorization" in _headers()
+               else "GitHub rate limit, try again later" if code in (403, 429)
+               else f"HTTP {code}" if code else "can't reach GitHub" if isinstance(e, httpx.ConnectError)
+               else "GitHub didn't answer in time" if isinstance(e, httpx.TimeoutException) else type(e).__name__)
+        with db.connect() as con:
+            info = db.kv_get(con, "update", {}) or {}
+            db.kv_set(con, "update", {**info, "error": why, "error_at": time.time()})
+        print(f"updates: check failed: {why}", flush=True)
+        raise
     j = r.json()
     latest = str(j.get("tag_name") or "").lstrip("v")
     info = {"latest": latest if VER_RE.match(latest) else "", "url": j.get("html_url") or "",
@@ -98,6 +124,7 @@ def state(con):
     latest = info.get("latest") or ""
     return {"current": current(), "latest": latest, "available": bool(latest) and vt(latest) > vt(current()),
             "url": info.get("url", ""), "notes": info.get("notes", ""), "checked": info.get("checked", 0),
+            "published": info.get("published", ""), "error": info.get("error", "") if info.get("error_at", 0) > info.get("checked", 0) else "",
             "check": CHECK, "auto": auto_on(con), "auto_at": AUTO_AT, "repo": REPO,
             "skip": db.kv_get(con, "update_skip", ""), "later": db.kv_get(con, "update_later", 0),
             "request": _read(REQUEST), "status": status if status.get("at", 0) > time.time() - 7 * 86400 else {},

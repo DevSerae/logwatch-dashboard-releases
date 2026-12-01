@@ -23,7 +23,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 from fastapi import Body, FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 import auth
@@ -2334,8 +2334,11 @@ def update_post(request: Request, body: dict = Body(...)):
                 db.kv_set(con, "update_skip", st["latest"])
             elif op == "auto":
                 db.kv_set(con, "update_auto", bool(body.get("on")))
-            elif op == "check":
-                db.kv_set(con, "update_check_requested", now)
+            elif op == "check":   # ask GitHub right away so the panel gets the answer, not a "wait and see"
+                try:
+                    updates.check(timeout=12)
+                except Exception:
+                    pass   # state() carries the reason
             else:
                 raise ValueError("unknown op")
         except ValueError as e:
@@ -2392,6 +2395,43 @@ def selfcheck_get(request: Request, tier: str = "load"):
     apis = SELFCHECK_APIS + ([["/api/waf", ["state", "sugg"]]] if MODS.get("waf") else [])
     return {"version": updates.current(), "now": time.time(), "role": request.state.role, "res": res, "done": done,
             "catalog": cat, "off": sorted(off), "apis": apis, "hourly_at": last.get("at")}
+
+
+@app.get("/api/selfcheck/stream")
+def selfcheck_stream(request: Request, tier: str = "load", id: str = "", force: int = 0):
+    """The same lists as NDJSON, one line per finished check, so the panel shows each check as it runs:
+    {"meta": {...}, "plan": [{id, title}]} then {"r": result} per check, then {"end": true, "done": [...]}."""
+    if tier not in ("load", "hourly"):
+        raise HTTPException(400, "tier: load | hourly")
+    with db.connect() as con:
+        cat = selfcheck.catalog(con)
+    if id and id not in {c["id"] for c in cat}:
+        raise HTTPException(404, "no such check")
+    meta = {"version": updates.current(), "now": time.time(), "role": request.state.role, "catalog": cat,
+            "off": sorted(c["id"] for c in cat if c["off"]),
+            "apis": SELFCHECK_APIS + ([["/api/waf", ["state", "sugg"]]] if MODS.get("waf") else [])}
+
+    def lines():
+        res = []
+        cached = None if (force or id or tier != "hourly") else selfcheck.cached_hourly()
+        if cached is not None:
+            yield json.dumps({"meta": meta, "plan": [{"id": r["id"], "title": r["title"]} for r in cached], "cached": True}) + "\n"
+            res = cached
+            for r in cached:
+                yield json.dumps({"r": r}) + "\n"
+        else:
+            for r in selfcheck.run_iter(tier, id or None):
+                if "plan" in r:
+                    yield json.dumps({"meta": meta, "plan": r["plan"]}) + "\n"
+                else:
+                    res.append(r)
+                    yield json.dumps({"r": r}) + "\n"
+            if tier == "hourly":
+                selfcheck.remember_hourly(res, merge=bool(id))
+        yield json.dumps({"end": True, "done": selfcheck.auto_fix(res) if res else []}) + "\n"
+
+    return StreamingResponse(lines(), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
 @app.post("/api/selfcheck")

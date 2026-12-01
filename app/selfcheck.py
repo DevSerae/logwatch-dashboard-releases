@@ -19,7 +19,7 @@ import ssl
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout, as_completed
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -49,7 +49,8 @@ def _ago(t):
 def _err(e):
     if isinstance(e, httpx.HTTPStatusError):
         code = e.response.status_code
-        hint = {401: "wrong or expired credentials", 403: "the key lacks a permission", 404: "wrong URL or ID"}.get(code, "")
+        hint = {401: "wrong or expired credentials", 403: "the key lacks a permission", 404: "wrong URL or ID", 408: "the service timed out",
+                429: "rate-limited"}.get(code, "server error" if code >= 500 else "")
         return f"HTTP {code}{' (' + hint + ')' if hint else ''}"
     if isinstance(e, httpx.ConnectError):
         return "can't connect: address, port or firewall?"
@@ -59,6 +60,14 @@ def _err(e):
 
 
 SETTINGS_FIX = {"text": "Fix the setting with Edit settings (Features page), then reload."}
+RETRY_FIX = {"text": "The service didn't answer in time or had a hiccup on its side. The next hourly run tries again; re-run this check to try now."}
+
+
+def _transient(e):
+    """Timeouts, 408/429 and 5xx: the other side is slow or busy, the setting is most likely fine."""
+    if isinstance(e, httpx.HTTPStatusError):
+        return e.response.status_code in (408, 429) or e.response.status_code >= 500
+    return isinstance(e, (httpx.TimeoutException, FutureTimeout, TimeoutError))
 
 
 # ---------------------------------------------------------------- every load
@@ -224,6 +233,8 @@ def _cred(fn):
         try:
             return fn()
         except Exception as e:
+            if _transient(e):
+                return _r(WARN, _err(e) + " (temporary, most likely)", [RETRY_FIX])
             return _r(FAIL, _err(e), [SETTINGS_FIX])
     return run
 
@@ -460,36 +471,77 @@ def _one(i, title, fn, con_factory):
     return {"id": i, "title": title, **r, "secs": round(time.time() - t0, 2)}
 
 
-def run(tier):
+def _plan(tier, only=None):
     with db.connect() as con:
         off = set(db.kv_get(con, "selfcheck_off", []) or [])
         custom = [c for c in db.kv_get(con, "selfcheck_custom", []) or [] if c["tier"] == tier and c["id"] not in off]
     todo = [(i, t, f) for i, t, f, on in (LOAD if tier == "load" else HOURLY) if on() and i not in off]
+    if only:
+        todo, custom = [x for x in todo if x[0] == only], [c for c in custom if c["id"] == only]
+    return todo, custom
+
+
+def _custom(c):
+    t0 = time.time()
+    return {"id": c["id"], "title": c["name"], "custom": True, **run_custom(c), "secs": round(time.time() - t0, 2)}
+
+
+def run_iter(tier, only=None):
+    """Yields the plan first ({"plan": [{id, title}]}), then each result the moment its check finishes. A hung check
+    reports as slow at the deadline instead of holding up the rest."""
+    todo, custom = _plan(tier, only)
     ex = ThreadPoolExecutor(8)
-    futs = [(i, t, ex.submit(_one, i, t, f, db.connect)) for i, t, f in todo]
-    futs += [(c["id"], c["name"], ex.submit(lambda c=c: {"id": c["id"], "title": c["name"], "custom": True, **run_custom(c)})) for c in custom]
-    end, res = time.time() + (12 if tier == "load" else 45), []
-    for i, t, f in futs:   # a hung check reports as slow instead of holding up the page
-        try:
-            res.append(f.result(timeout=max(0.1, end - time.time())))
-        except FutureTimeout:
-            res.append({"id": i, "title": t, **_r(WARN, "Didn't finish in time: the part it checks is very slow or hanging."), "secs": None})
-    ex.shutdown(wait=False, cancel_futures=True)
-    return res
+    futs = {ex.submit(_one, i, t, f, db.connect): (i, t) for i, t, f in todo}
+    futs.update({ex.submit(_custom, c): (c["id"], c["name"]) for c in custom})
+    yield {"plan": [{"id": i, "title": t} for i, t in futs.values()]}
+    end, seen = time.time() + (12 if tier == "load" else 45), set()
+    try:
+        for f in as_completed(futs, timeout=max(0.1, end - time.time())):
+            seen.add(f)
+            yield f.result()
+    except FutureTimeout:
+        for f, (i, t) in futs.items():
+            if f not in seen:
+                yield {"id": i, "title": t, **_r(WARN, "Didn't finish in time: the part it checks is very slow or hanging."), "secs": None}
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+
+
+def run(tier, only=None):
+    order = {}
+    res = []
+    for r in run_iter(tier, only):
+        if "plan" in r:
+            order = {p["id"]: n for n, p in enumerate(r["plan"])}
+        else:
+            res.append(r)
+    return sorted(res, key=lambda r: order.get(r["id"], 0))
+
+
+def remember_hourly(res, merge=False):
+    """Keep the hourly results as the panel's cache (merge = one re-run check replaces its old row)."""
+    if merge and _HOURLY["res"] is not None:
+        new = {r["id"]: r for r in res}
+        res = [new.pop(r["id"], r) for r in _HOURLY["res"]] + list(new.values())
+    _HOURLY.update(at=time.time(), res=res)
+    try:   # only a cache for the panel: a busy database must not fail the page
+        with db.connect() as con:
+            db.kv_set(con, "selfcheck_hourly", {"at": _HOURLY["at"], "res": res})
+    except sqlite3.OperationalError:
+        pass
+
+
+def cached_hourly():
+    return _HOURLY["res"] if _HOURLY["res"] is not None and time.time() - _HOURLY["at"] < 120 else None
 
 
 def hourly():
     """One run at a time; a second tab within 2 minutes gets the same results."""
     with LOCK:
-        if _HOURLY["res"] is not None and time.time() - _HOURLY["at"] < 120:
+        if cached_hourly() is not None:
             return _HOURLY["res"]
         res = run("hourly")
-        _HOURLY.update(at=time.time(), res=res)
-        try:   # only a cache for the panel: a busy database must not fail the page
-            with db.connect() as con:
-                db.kv_set(con, "selfcheck_hourly", {"at": _HOURLY["at"], "res": res})
-        except sqlite3.OperationalError:
-            pass
+        remember_hourly(res)
         return res
 
 
