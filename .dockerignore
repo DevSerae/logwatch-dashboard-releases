@@ -6,6 +6,7 @@
 __pycache__/
 .git
 ai-runner/
+!ai-runner/runner.py
 remote/
 !remote/linux/logwatch-wafctl
 !remote/linux/logwatch-nfwafctl
