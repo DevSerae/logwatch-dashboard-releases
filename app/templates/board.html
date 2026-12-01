@@ -1307,6 +1307,7 @@ return f(u.pathname,Object.assign({},o,{method:"POST",headers:{"Content-Type":"a
   .side { top:48px; height:calc(100vh - 48px); }
   .ptool, #lqf { top:48px; }
   .brand { gap:10px; font-weight:600; font-size:15px; letter-spacing:0; }
+  .brand .hver { margin-left:-4px; font:500 11px var(--mono); color:var(--dim); letter-spacing:0; align-self:center; }
   .logo { width:28px; height:28px; border-radius:var(--r2); box-shadow:var(--sh4), inset 0 1px 0 rgba(255,255,255,.25);
           background:linear-gradient(135deg, var(--accent2), var(--accent) 60%, color-mix(in srgb, var(--accent) 70%, #000)); }
   .topbar .gs { flex:0 1 480px; margin-left:clamp(0px, 4vw, 70px); }
@@ -1898,7 +1899,7 @@ return f(u.pathname,Object.assign({},o,{method:"POST",headers:{"Content-Type":"a
 {# ---- top bar ---- #}
 <header class="topbar">
   <button type="button" class="hamb" id="hamb" aria-label="Menu" aria-controls="side"><i></i><i></i><i></i>{% if items or up_bad %}<b></b>{% elif bans_now or hosts_bad or exp_soon %}<b class="warn"></b>{% endif %}</button>
-  <div class="brand"><span class="logo"><svg viewBox="0 0 24 24"><path d="M2 12.5h4.5L9 6l5.5 12L17 12.5h5"/></svg></span><span class="bname">Logwatch</span><button type="button" class="updchip" id="updchip" hidden></button>{% set nask = (ai_asks|length) + (ai_live|length) %}{% if nask and role == "admin" %}<button type="button" class="updchip aiaskchip{{ " live" if ai_live }}" id="aiaskchip" {% if ai_live %}data-aiscroll="{{ ai_live[0].key }}"{% else %}data-drawer="{{ ai_asks[0].key }}"{% endif %} data-asks='{{ ((ai_live|map(attribute="key")|list) + (ai_asks|map(attribute="key")|list))|tojson }}' title="{% for a in ai_live %}{{ a.title }} (waiting now): {{ a.action[:120] }}{{ "\n" }}{% endfor %}{% for a in ai_asks %}{{ a.title }}: {{ a.ask[:120] }}{{ "\n" if not loop.last }}{% endfor %}">✦ {{ nask }} AI {{ "approval" if nask == 1 else "approvals" }}{% if ai_live %} · waiting{% endif %}</button>{% endif %}</div>
+  <div class="brand"><span class="logo"><svg viewBox="0 0 24 24"><path d="M2 12.5h4.5L9 6l5.5 12L17 12.5h5"/></svg></span><span class="bname">Logwatch</span><span class="hver" title="Running version">v{{ board_version() }}</span><button type="button" class="updchip" id="updchip" hidden></button>{% set nask = (ai_asks|length) + (ai_live|length) %}{% if nask and role == "admin" %}<button type="button" class="updchip aiaskchip{{ " live" if ai_live }}" id="aiaskchip" {% if ai_live %}data-aiscroll="{{ ai_live[0].key }}"{% else %}data-drawer="{{ ai_asks[0].key }}"{% endif %} data-asks='{{ ((ai_live|map(attribute="key")|list) + (ai_asks|map(attribute="key")|list))|tojson }}' title="{% for a in ai_live %}{{ a.title }} (waiting now): {{ a.action[:120] }}{{ "\n" }}{% endfor %}{% for a in ai_asks %}{{ a.title }}: {{ a.ask[:120] }}{{ "\n" if not loop.last }}{% endfor %}">✦ {{ nask }} AI {{ "approval" if nask == 1 else "approvals" }}{% if ai_live %} · waiting{% endif %}</button>{% endif %}</div>
   <div class="gs"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
     <input class="qin" id="gq" type="text" data-scope="g" placeholder="Search hosts, IPs, items…" autocomplete="off" spellcheck="false" aria-label="Search everything"><kbd>/</kbd></div>
   <span class="spacer"></span>
