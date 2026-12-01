@@ -471,7 +471,7 @@ def mcp_args(rid):
             "--allowedTools=mcp__logwatch__ask_operator"], path
 
 
-VERSION = "3.1.4"
+VERSION = "3.2.0"
 READY = {"agent": "", "ready": True, "why": "", "version": VERSION, "at": 0.0}
 
 

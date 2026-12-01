@@ -7,7 +7,20 @@
 {% set favc = "#9085e9" %}
 <link rel="icon" id="fav" href="data:image/svg+xml,{{ ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#13161b"/><path d="M3 16.5h6l3.5-9 7 17 3.5-8h6" fill="none" stroke="' ~ favc ~ '" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>')|urlencode }}">
 <script>window.__lwErr=[];addEventListener("error",function(e){if(e.message)__lwErr.push(e.message)});addEventListener("unhandledrejection",function(e){__lwErr.push(String(e.reason&&e.reason.message||e.reason))})</script>
-<script>(function(){var d=document.documentElement,u={};try{u=JSON.parse(localStorage.getItem("lw-cust")||"{}")||{}}catch(e){}var t=u.theme||"dark";if(t==="system")t=matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";d.dataset.theme=t;if(u.density)d.dataset.density=u.density;if(u.scale)d.dataset.scale=u.scale;if(u.accent)d.style.setProperty("--accent",u.accent);if(u.motion===false)d.classList.add("nomotion");if(u.glass===false)d.classList.add("noglass");try{if(u.motion!==false&&u.splash!==false&&!sessionStorage.getItem("lw-splash")){d.classList.add("splash");sessionStorage.setItem("lw-splash","1");window.__lwT0=Date.now()}}catch(e){}})()</script>
+<script>
+/* theme + custom colours: shared by this boot script and custTheme() so the first paint already has them */
+window.__lwCV=function(d,u){var H=/^#[0-9a-f]{6}$/i,lum=function(h){var n=parseInt(h.slice(1),16);return(.299*(n>>16)+.587*(n>>8&255)+.114*(n&255))/255},
+  K=["--bg","--side","--panel","--panel2","--hover","--line","--line2","--text","--dim","--mute","--acrylic","--acrylic2"],t=u.theme||"dark",c=u.custom||{};
+  K.forEach(function(k){d.style.removeProperty(k)});
+  if(t==="system")t=matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";
+  if(t==="custom"){var bg=H.test(c.bg)?c.bg:"#121214",sf=H.test(c.surface)?c.surface:"#1f1f22",tx=H.test(c.text)?c.text:"#f2f2f3",m=function(a,p,b){return"color-mix(in srgb, "+a+" "+p+"%, "+b+")"},
+    v={"--bg":bg,"--side":m(sf,70,bg),"--panel":sf,"--panel2":m(tx,5,sf),"--hover":m(tx,8,sf),"--line":m(tx,10,sf),"--line2":m(tx,17,sf),
+       "--text":tx,"--dim":m(tx,72,sf),"--mute":m(tx,50,sf),"--acrylic":m(sf,76,"transparent"),"--acrylic2":m(bg,64,"transparent")};
+    for(var k in v)d.style.setProperty(k,v[k]);t=lum(bg)>.5?"light":"dark"}
+  d.dataset.theme=t;
+  if(H.test(u.accent||"")){d.style.setProperty("--accent",u.accent);lum(u.accent)<.42?d.style.setProperty("--onacc","#fff"):d.style.removeProperty("--onacc")}
+  else{d.style.removeProperty("--accent");d.style.removeProperty("--onacc")}};
+(function(){var d=document.documentElement,u={};try{u=JSON.parse(localStorage.getItem("lw-cust")||"{}")||{}}catch(e){}__lwCV(d,u);if(u.density)d.dataset.density=u.density;if(u.scale)d.dataset.scale=u.scale;if(u.motion===false)d.classList.add("nomotion");if(u.glass===false)d.classList.add("noglass");try{if(u.motion!==false&&u.splash!==false&&!sessionStorage.getItem("lw-splash")){d.classList.add("splash");sessionStorage.setItem("lw-splash","1");window.__lwT0=Date.now()}}catch(e){}})()</script>
 <script>(function(){var w=innerWidth;var c=localStorage.getItem("lw-side");document.documentElement.classList.toggle("rail",w>760&&(c==="0"||(c!=="1"&&w<=1180)))})()</script>
 <script>(function(){   // LogsQL goes to /select/logsql/* as one base64url blob, so a WAF in front of the board doesn't read queries as attacks
 var f=window.fetch,b64=function(t){var u=new TextEncoder().encode(t),s="";for(var i=0;i<u.length;i+=8192)s+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return btoa(s).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"")};
@@ -1119,7 +1132,7 @@ return f(u.pathname,Object.assign({},o,{method:"POST",headers:{"Content-Type":"a
   #cust .seg button.on { border-color:var(--accent); }
   #cust select { min-height:32px; }
   /* theme previews: a miniature board in each palette */
-  #cust .thm { display:grid; grid-template-columns:repeat(5, 1fr); gap:8px; padding:12px 14px 14px; }
+  #cust .thm { display:grid; grid-template-columns:repeat(6, 1fr); gap:8px; padding:12px 14px 14px; }
   #cust .thm button { height:auto; padding:0; border:0; background:none; display:flex; flex-direction:column; gap:6px; align-items:center; color:var(--dim); font-size:12px; min-height:0; }
   #cust .thm button:hover { background:none; color:var(--text); }
   #cust .thm .tpv { display:block; flex:none; width:100%; aspect-ratio:4/3; border-radius:var(--r1); position:relative; overflow:hidden; background:var(--pb); box-shadow:inset 0 0 0 1px var(--pl);
@@ -1138,6 +1151,13 @@ return f(u.pathname,Object.assign({},o,{method:"POST",headers:{"Content-Type":"a
   #cust .sw { width:28px; height:28px; min-height:0; border-radius:50%; border:0; padding:0; cursor:pointer; display:grid; place-items:center; transition:transform .2s var(--spring), box-shadow .15s; }
   #cust .sw:hover { transform:scale(1.12); background:var(--c) !important; }
   #cust .sw svg { width:14px; height:14px; fill:none; stroke:#111; stroke-width:2.6; stroke-linecap:round; stroke-linejoin:round; stroke-dasharray:24; stroke-dashoffset:24; }
+  #cust .swc { position:relative; background:conic-gradient(#ff6b6b, #fcc419, #69db7c, #4dabf7, #9085e9, #f783ac, #ff6b6b); }
+  #cust .swc input, #cust .ccol input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; border:0; padding:0; }
+  #cust .swc svg.pl { stroke:#111; stroke-dashoffset:0; } #cust .swc:focus-within { outline:2px solid var(--accent); outline-offset:2px; }
+  #cust .ccols { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  #cust .ccol { position:relative; display:flex; align-items:center; gap:6px; color:var(--dim); font-size:12px; cursor:pointer; }
+  #cust .ccol::before { content:""; width:24px; height:24px; border-radius:var(--r1); background:var(--cv); box-shadow:inset 0 0 0 1px var(--line2); }
+  #cust .ccol:focus-within::before { outline:2px solid var(--accent); outline-offset:2px; }
   #cust .sw.on { box-shadow:0 0 0 2px var(--panel), 0 0 0 4px var(--c); } #cust .sw.on svg { stroke-dashoffset:0; animation:okdraw .35s var(--dec); }
   /* Fluent switch: the button's data-v is the value it sets, so the shared [data-cset] handler drives it */
   #cust .cswi { display:inline-flex; align-items:center; gap:10px; }
@@ -1716,13 +1736,17 @@ return f(u.pathname,Object.assign({},o,{method:"POST",headers:{"Content-Type":"a
   html[data-theme="black"] { --tint1:color-mix(in srgb, var(--accent) 20%, transparent); --tint2:color-mix(in srgb, #3b82f6 12%, transparent); --tint4:color-mix(in srgb, #14b8a6 7%, transparent); }
   html[data-theme="light"] { --tint1:color-mix(in srgb, var(--accent) 26%, transparent); --tint2:color-mix(in srgb, #38bdf8 24%, transparent); --tint3:color-mix(in srgb, var(--accent) 14%, transparent); --tint4:color-mix(in srgb, #f472b6 10%, transparent);
           --layer:rgba(255,255,255,.32); }
-  html:not(.noglass) body { background:
+  /* Mica sits on its own fixed layer the compositor just keeps in place: background-attachment:fixed made the browser
+     repaint the whole window on every scroll frame. body stays transparent so the layer shows (html paints --bg) */
+  html:not(.noglass) body { background:transparent; }
+  html:not(.noglass) body::before { content:""; position:fixed; inset:0; z-index:-1; pointer-events:none; transform:translateZ(0);
+    background:
       radial-gradient(1200px 820px at -6% -14%, var(--tint1), transparent 64%),
       radial-gradient(1000px 760px at 106% 2%, var(--tint2), transparent 62%),
       radial-gradient(900px 700px at 30% 110%, var(--tint4), transparent 60%),
-      radial-gradient(1100px 820px at 85% 115%, var(--tint3), transparent 62%), var(--bg);
-    background-attachment:fixed; }
-  html:not(.noglass) .card { backdrop-filter:blur(18px) saturate(1.3); -webkit-backdrop-filter:blur(18px) saturate(1.3); }
+      radial-gradient(1100px 820px at 85% 115%, var(--tint3), transparent 62%); }
+  /* cards have no backdrop blur: behind them is only the smooth Mica gradient, so blurring it changed next to nothing you
+     could see, but cost a full blur pass per card on every frame that touched them */
   html:not(.noglass) .strip > .kpi::after { display:none; }
   html:not(.noglass) .card .card { backdrop-filter:none; -webkit-backdrop-filter:none; }
   /* ---- summary banner = a plain Fluent InfoBar: icon, one line of text, inline numbers ---- */
@@ -1742,6 +1766,12 @@ return f(u.pathname,Object.assign({},o,{method:"POST",headers:{"Content-Type":"a
   .ushero.hero .ust > .fv:hover { background:none; } .ushero.hero .ust > .fv:hover span { color:var(--accent); }
   .ushero.hero .ust > .fv.on { box-shadow:none; } .ushero.hero .ust > .fv.on span { color:var(--accent); text-decoration:underline; text-underline-offset:3px; }
   .ushero.hero .pri { padding:4px 12px; }
+  /* ---- pulsing dots: same halo, drawn as a scaling ::after disc so it runs on the compositor instead of repainting ---- */
+  .s-error .orb, .s-critical .orb, .dot.down, .dot.bad { position:relative; animation:none; }
+  .s-error .orb::after, .s-critical .orb::after, .dot.down::after, .dot.bad::after { content:""; position:absolute; inset:0; border-radius:50%;
+    background:var(--glow); pointer-events:none; will-change:transform, opacity; animation:pingo 1.6s infinite; --ps:2.78; }
+  .dot.down::after, .dot.bad::after { animation-duration:1.8s; --ps:3.29; }
+  @keyframes pingo { 0% { transform:scale(1); opacity:.7; } 100% { transform:scale(var(--ps)); opacity:0; } }
   @media (prefers-reduced-motion:reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } }
 </style>
 {% if not mods.ai %}<style>.aib { display:none !important; }</style>{% endif %}
@@ -3678,7 +3708,10 @@ const stabList = p => (p.dataset.stabs || "").split(",").filter(Boolean).map(x =
     else if (ev.key === "r") manualRefresh();
     else if (ev.key === "f") { const q = $(".panel.on .qin"); if (q) { ev.preventDefault(); q.focus(); } }
   });
-  addEventListener("scroll", () => { const pt = $(".panel.on .ptool"); if (pt) pt.classList.toggle("stuck", pt.getBoundingClientRect().top <= 53 && scrollY > 0); }, {passive: true});
+  let stuckRaf = 0;   // one layout read per frame, and the class only changes when the state does
+  addEventListener("scroll", () => { if (stuckRaf) return; stuckRaf = requestAnimationFrame(() => { stuckRaf = 0;
+    const pt = $(".panel.on .ptool"); if (!pt) return; const on = pt.getBoundingClientRect().top <= 53 && scrollY > 0;
+    if (on !== pt.classList.contains("stuck")) pt.classList.toggle("stuck", on); }); }, {passive: true});
   addEventListener("scroll", () => { if (ac) { const r = ac.inp.getBoundingClientRect(); dd.style.top = r.bottom + 6 + "px"; } }, {passive: true});
 
   // cursor: the card under it gets a brighter border
@@ -4972,8 +5005,8 @@ const stabList = p => (p.dataset.stabs || "").split(",").filter(Boolean).map(x =
     const ring = $("#refring"), n = $("#refn"), l = Math.max(0, left);
     if (!period) { if (n) n.textContent = "–"; if (ring) ring.style.strokeDashoffset = 97.4; left = 1; }
     else { if (ring) ring.style.strokeDashoffset = 97.4 * (1 - l / period); if (n) n.textContent = l; }
-    $$("[data-ago]").forEach(s => { const t = +s.dataset.ago; if (!t) return; const d = Date.now() / 1000 - t;
-      s.textContent = d < 60 ? Math.floor(d) + "s" : d < 3600 ? Math.floor(d / 60) + "m" : Math.floor(d / 3600) + "h"; });
+    if (!document.hidden) $$("[data-ago]").forEach(s => { const t = +s.dataset.ago; if (!t) return; const d = Date.now() / 1000 - t;
+      const v = d < 60 ? Math.floor(d) + "s" : d < 3600 ? Math.floor(d / 60) + "m" : Math.floor(d / 3600) + "h"; if (s.textContent !== v) s.textContent = v; });
     if (period && left <= 0) { left = period; refresh(false); }
   }, 1000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden && left > 3) left = 2; });
@@ -6182,16 +6215,16 @@ const stabList = p => (p.dataset.stabs || "").split(",").filter(Boolean).map(x =
 <div class="lyedbar" id="lyedbar" hidden><span class="lyb">✎ Editing layout</span><span><b></b>: drag sections (a line shows where they land) or use ↑ ↓, Hide/Show</span><button type="button" class="btn" data-lyshowall>Show hidden</button><button type="button" class="btn" data-lyreset>Reset page</button><button type="button" class="pri" data-lydone>Done</button></div>`);
   function seg(key, opts, cur) { return `<div class="seg" role="group" data-cset="${key}">` + opts.map(([v, l]) => `<button type="button" data-v="${v}" class="${String(cur) === String(v) ? "on" : ""}">${l}</button>`).join("") + "</div>"; }
   function custTheme() {
-    const d = document.documentElement; let t = cust.theme || "dark";
-    if (t === "system") t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-    d.dataset.theme = t;
+    const d = document.documentElement; __lwCV(d, cust);
     cust.density ? d.dataset.density = cust.density : delete d.dataset.density;
     cust.scale ? d.dataset.scale = cust.scale : delete d.dataset.scale;
-    cust.accent ? d.style.setProperty("--accent", cust.accent) : d.style.removeProperty("--accent");
     d.classList.toggle("nomotion", cust.motion === false);
     d.classList.toggle("noglass", cust.glass === false);
-    requestAnimationFrame(draw);
+    if (!custDraw) custDraw = requestAnimationFrame(() => { custDraw = 0; draw(); });   // colour pickers fire input many times a frame
   }
+  let custDraw = 0;
+  const CUSTDEF = {bg: "#121214", surface: "#1f1f22", text: "#f2f2f3"};
+  const custCol = () => ({...CUSTDEF, ...(cust.custom || {})});
   matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => { if (cust.theme === "system") custTheme(); });
   const MODNAMES = {syslog: "Syslog intake", pull: "SSH pull", windows: "Windows events", alertfile: "Alert file", webhook: "Webhook", crowdsec: "CrowdSec", traffic: "Request / connection log",
     waf: "Edge WAF", unifi: "UniFi", netflow: "NetFlow / IPFIX", action1: "Action1", wazuh: "Wazuh", trivy: "Container image CVEs", uptime: "Uptime",
@@ -6218,6 +6251,7 @@ const stabList = p => (p.dataset.stabs || "").split(",").filter(Boolean).map(x =
     const h = (id, ic, t) => `<h4 id="cs-${id}"><svg viewBox="0 0 24 24">${ICO[ic]}</svg>${t}</h4>`;
     const sw = (key, on) => `<span class="cswi" data-cset="${key}"><span>${on ? "On" : "Off"}</span><button type="button" role="switch" aria-checked="${on}" data-v="${on ? "0" : "1"}" aria-label="${key}"></button></span>`;
     const th = cust.theme || "dark", ac = cust.accent || "#9085e9";
+    const cc = custCol(); P.custom = [cc.bg, `color-mix(in srgb, ${cc.surface} 70%, ${cc.bg})`, cc.surface, `color-mix(in srgb, ${cc.text} 10%, ${cc.surface})`];
     const thBtn = (v, l) => v === "system" ? `<button type="button" data-v="system" class="${th === v ? "on" : ""}"><span class="tpv sys"><b><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></b></span>${l}</button>`
       : `<button type="button" data-v="${v}" class="${th === v ? "on" : ""}"><span class="tpv" style="--pb:${P[v][0]};--ps:${P[v][1]};--pp:${P[v][2]};--pl:${P[v][3]}"><i></i></span>${l}</button>`;
     const CK = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>', UP = '<svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>', DN = '<svg viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg>';
@@ -6225,8 +6259,11 @@ const stabList = p => (p.dataset.stabs || "").split(",").filter(Boolean).map(x =
     $("#cust .cnav").innerHTML = secs.map(([id, l], i) => `<button type="button" data-cgo="${id}"${i ? "" : ' class="on"'}>${l}</button>`).join("");
     const parts = [
       h("look", "look", "Appearance"),
-      `<div class="cgrp"><div class="thm" role="group" data-cset="theme">${[["system", "System"], ["dark", "Dark"], ["dim", "Dim"], ["black", "Black"], ["light", "Light"]].map(([v, l]) => thBtn(v, l)).join("")}</div>
-        <div class="crow"><span>Accent</span><div class="swl">${ACCENTS.map(([n, c]) => `<button type="button" class="sw${ac === c ? " on" : ""}" data-accent="${c}" title="${n}" aria-label="${n}" aria-pressed="${ac === c}" style="background:${c};--c:${c}">${CK}</button>`).join("")}</div></div>
+      `<div class="cgrp"><div class="thm" role="group" data-cset="theme">${[["system", "System"], ["dark", "Dark"], ["dim", "Dim"], ["black", "Black"], ["light", "Light"], ["custom", "Custom"]].map(([v, l]) => thBtn(v, l)).join("")}</div>
+        ${th === "custom" ? `<div class="crow"><span>Custom colours<small>Pick your own background, surface and text</small></span><div class="ccols">${[["bg", "Background"], ["surface", "Surface"], ["text", "Text"]].map(([k, l]) =>
+          `<label class="ccol" style="--cv:${cc[k]}"><input type="color" data-ccol="${k}" value="${cc[k]}" aria-label="${l} colour"><span>${l}</span></label>`).join("")}<button type="button" class="btn" data-ccreset>Reset</button></div></div>` : ""}
+        <div class="crow"><span>Accent</span><div class="swl">${ACCENTS.map(([n, c]) => `<button type="button" class="sw${ac === c ? " on" : ""}" data-accent="${c}" title="${n}" aria-label="${n}" aria-pressed="${ac === c}" style="background:${c};--c:${c}">${CK}</button>`).join("")}${(() => { const own = !ACCENTS.some(([, c]) => c === ac);
+          return `<label class="sw swc${own ? " on" : ""}" title="Custom colour" style="${own ? `background:${ac};` : ""}--c:${own ? ac : "var(--line2)"}"><input type="color" data-accentc value="${ac}" aria-label="Custom accent colour">${own ? CK : '<svg viewBox="0 0 24 24" class="pl"><path d="M12 6v12M6 12h12"/></svg>'}</label>`; })()}</div></div>
         <div class="crow"><span>Density</span>${seg("density", [["", "Comfortable"], ["compact", "Compact"]], cust.density || "")}</div>
         <div class="crow"><span>Text size</span>${seg("scale", [["s", "90%"], ["", "100%"], ["l", "110%"]], cust.scale || "")}</div>
         <div class="crow"><span>Transparency effects<small>See-through sidebar, top bar, menus and cards</small></span>${sw("glass", cust.glass !== false)}</div>
@@ -6419,6 +6456,7 @@ const stabList = p => (p.dataset.stabs || "").split(",").filter(Boolean).map(x =
       else cust[k] = v || undefined;
       custSave(); custTheme(); custKeep(); return;
     }
+    if (t.closest("[data-ccreset]")) { delete cust.custom; custSave(); custTheme(); custKeep(); return; }
     const a = t.closest("[data-accent]"); if (a) { cust.accent = a.dataset.accent === "#9085e9" ? undefined : a.dataset.accent; custSave(); custTheme(); custKeep(); return; }
     if (t.closest("[data-lyedit]")) { custOpen(false); lyEdit(true); return; }
     const u = t.closest("[data-unhide]");
@@ -6434,7 +6472,11 @@ const stabList = p => (p.dataset.stabs || "").split(",").filter(Boolean).map(x =
     }
     if (t.closest("[data-creset]")) { if (await ask({title: "Reset every customisation?", body: "Theme, settings, layouts and tab order go back to the defaults in this browser.", ok: "Reset", danger: true})) { localStorage.removeItem("lw-cust"); localStorage.removeItem("lw-side"); location.reload(); } }
   });
+  $("#cust").addEventListener("input", ev => { const t = ev.target;   // live preview while the picker is open; the sheet re-renders on change
+    if (t.matches("[data-ccol]")) { cust.custom = {...(cust.custom || {}), [t.dataset.ccol]: t.value}; t.parentElement.style.setProperty("--cv", t.value); custSave(); custTheme(); }
+    else if (t.matches("[data-accentc]")) { cust.accent = t.value; t.parentElement.style.background = t.value; custSave(); custTheme(); } });
   $("#cust").addEventListener("change", async ev => {
+    if (ev.target.matches("[data-ccol], [data-accentc]")) { custKeep(); return; }
     const t = ev.target;
     if (t.matches("[data-cstart]")) { cust.start = t.value === "last" ? undefined : t.value; custSave(); }
     if (t.matches("[data-cimp]") && t.files[0]) {
