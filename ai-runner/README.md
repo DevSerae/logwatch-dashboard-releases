@@ -42,7 +42,7 @@ The runner only makes outbound HTTP(S) calls to the board. It needs:
 From 3.3.0 the runner keeps itself on the board's version. Every 5 minutes, while no run or brief is active, it asks
 the board for its `runner.py`. When the board's is newer, the runner checks the download (sha256, compiles,
 `--help` starts), keeps the old file as `runner.py.bak-<version>`, swaps it in and restarts in place (same pid, so
-systemd, pm2 and lock files carry on). If that fails it keeps running the old version, retries hourly and the board's
+systemd, pm2 and lock files carry on). If that fails it keeps running the old version, retries hourly (a board that is restarting or unreachable just gets asked again 5 minutes later) and the board's
 self-check shows why. Common cause: the runner's user can't write to the folder `runner.py` is in.
 
 - Over plain HTTP it only updates from a loopback, private or overlay (100.64.0.0/10: Tailscale, NetBird) address,

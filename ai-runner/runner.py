@@ -478,7 +478,7 @@ def mcp_args(rid):
             "--allowedTools=mcp__logwatch__ask_operator"], path
 
 
-VERSION = "3.3.1"
+VERSION = "3.3.2"
 READY = {"agent": "", "ready": True, "why": "", "version": VERSION, "at": 0.0}
 
 
@@ -697,6 +697,15 @@ def self_update(board, argv):
     UPDATE["at"] = time.time()
     try:
         r = board.post("/api/runner/update", {"have": VERSION}, timeout=60)
+    except urllib.error.HTTPError as e:
+        if e.code < 500:   # 404: board from before 3.3.0
+            UPDATE["err"] = "" if e.code == 404 else f"self-update failed: {e}"[:300]
+            if UPDATE["err"]:
+                log(UPDATE["err"])
+        return   # 5xx: board restarting, try again at the next check
+    except (urllib.error.URLError, OSError):
+        return   # board unreachable (restarting, network): not an update failure, try again at the next check
+    try:
         if not r or not r.get("code"):
             UPDATE["err"] = ""
             return
@@ -725,10 +734,6 @@ def self_update(board, argv):
         log(f"updated {VERSION} -> {new} from the board, restarting")
         sys.stdout.flush()
         os.execv(sys.executable, [sys.executable, str(me)] + argv)
-    except urllib.error.HTTPError as e:
-        UPDATE["err"] = "" if e.code == 404 else f"self-update failed: {e}"[:300]   # 404: board from before 3.3.0
-        if UPDATE["err"]:
-            log(UPDATE["err"])
     except Exception as e:
         UPDATE["err"] = f"self-update failed: {e}"[:300]
         log(UPDATE["err"])
