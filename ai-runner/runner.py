@@ -478,7 +478,7 @@ def mcp_args(rid):
             "--allowedTools=mcp__logwatch__ask_operator"], path
 
 
-VERSION = "3.3.3"
+VERSION = "3.3.4"
 READY = {"agent": "", "ready": True, "why": "", "version": VERSION, "at": 0.0}
 
 
@@ -649,9 +649,11 @@ def brief(board, job):
                 board.post(f"/api/runner/brief/{bid}", {"text": "".join(out).strip()})
         p.wait()
         killer.cancel()
-        if p.returncode and not out:
+        if p.returncode > 0 or (p.returncode and not out):   # killed at BRIEF_TIMEOUT keeps its partial text; a refusal (usage limit, sign-in) can come on stdout too: it's the error, not the brief
             time.sleep(0.2)   # let the stderr reader finish
-            err = f"{agent} exited {p.returncode}: " + (failed_hint(agent, "".join(errbuf)) or "no error output")
+            said = "".join(out).strip()
+            err = f"{agent} exited {p.returncode}: " + (failed_hint(agent, said or "".join(errbuf)) or "no error output")
+            out = []
             READY["at"] = 0
     except Exception as e:
         err = f"runner error: {e}"
