@@ -38,7 +38,7 @@ export function useSeries(k: SeriesKind, r: RangeId, f = '', on = true) {
     const load = async (force = false) => {
       const c = cache.get(key);
       if (c && !force && Date.now() - c.at < 55e3) { setSt({ key, d: c.d, err: '', busy: false }); return; }
-      setSt((s) => ({ ...s, key, busy: true }));
+      setSt((s) => ({ ...s, key, busy: true, d: s.key.split('|')[0] === k ? s.d : null }));
       try {
         const d = await api.get<Series>(`/api/series?k=${k}&r=${r}&tz=${tz()}${f.trim() ? `&f=${encodeURIComponent(f.trim())}` : ''}`);
         cache.set(key, { at: Date.now(), d });
@@ -50,7 +50,10 @@ export function useSeries(k: SeriesKind, r: RangeId, f = '', on = true) {
     const t = setInterval(() => void load(true), 60e3);
     return () => { live = false; clearInterval(t); };
   }, [key, on]); // eslint-disable-line react-hooks/exhaustive-deps
-  return { d: st.d, err: st.err, busy: st.busy || st.key !== key };
+  // Never hand back another kind's data (edge vs traffic have different shapes: switching All traffic → Threats
+  // rendered the old traffic payload with the threats layout and crashed). Range/filter changes keep the old data.
+  const sameKind = st.key.split('|')[0] === k;
+  return { d: sameKind ? st.d : null, err: sameKind ? st.err : '', busy: st.busy || st.key !== key };
 }
 
 const hh = (a: number) => new Date(a * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });

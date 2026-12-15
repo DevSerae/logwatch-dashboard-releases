@@ -169,11 +169,11 @@ export function Overview({ d, busy, mode, r, query }: { d: Series | null; busy: 
           <StackedChart id="edge-hod" d={hod} lines={[{ name: `${unit}s`, data: d.hod, color: COL[0] }]} height={140} xl={(i, long) => (long ? `${String(i).padStart(2, '0')}:00–${String(i + 1).padStart(2, '0')}:00` : String(i).padStart(2, '0'))} /></div>
       </div>
       <div className="grid etops">
-        <RankCard title="Countries" unit={unit} rows={(d.top.cn as [string, number][]).map(([v, n]) => ({ v, n, label: <>{cname(v)} <span className="muted">{v}</span></> }))} onPick={tok('cn')} active={has('cn')} />
-        <RankCard title="Networks" unit={unit} rows={(d.top.as as [string, number][]).map(([v, n]) => ({ v, n }))} onPick={tok('as')} active={has('as')} />
-        {all ? <RankCard title="Status & protocol" unit={unit} rows={(d.top.status as [string, number][]).map(([v, n]) => ({ v: String(v), n }))} onPick={tok('status')} active={has('status')} />
-          : <RankCard title="Scenarios & rules" unit={unit} rows={(d.top.what as [string, number][]).map(([v, n]) => ({ v, n }))} onPick={tok('what')} active={has('what')} />}
-        <RankCard title="Targets" unit={unit} rows={(d.top.target as [string, number][]).map(([v, n]) => ({ v, n }))} onPick={tok('target')} active={has('target')} />
+        <RankCard title="Countries" unit={unit} rows={((d.top.cn ?? []) as [string, number][]).map(([v, n]) => ({ v, n, label: <>{cname(v)} <span className="muted">{v}</span></> }))} onPick={tok('cn')} active={has('cn')} />
+        <RankCard title="Networks" unit={unit} rows={((d.top.as ?? []) as [string, number][]).map(([v, n]) => ({ v, n }))} onPick={tok('as')} active={has('as')} />
+        {all ? <RankCard title="Status & protocol" unit={unit} rows={((d.top.status ?? []) as [string, number][]).map(([v, n]) => ({ v: String(v), n }))} onPick={tok('status')} active={has('status')} />
+          : <RankCard title="Scenarios & rules" unit={unit} rows={((d.top.what ?? []) as [string, number][]).map(([v, n]) => ({ v, n }))} onPick={tok('what')} active={has('what')} />}
+        <RankCard title="Targets" unit={unit} rows={((d.top.target ?? []) as [string, number][]).map(([v, n]) => ({ v, n }))} onPick={tok('target')} active={has('target')} />
         <RankCard title="Top IPs" ent="ip" unit={unit} rows={(d.top_ip as any[]).map((x) => ({ v: x.ip, n: x.n, label: <><span className="mono">{x.ip}</span> <span className="muted">{x.cn} · {x.as}</span></> }))} onPick={tok('ip')} active={has('ip')} />
       </div>
       {(b.crowdsec?.status ?? []).length > 0 && (

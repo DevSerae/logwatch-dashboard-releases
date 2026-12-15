@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.0.4
+
+**Fixed**
+- Edge WAF: switching from All traffic to Threats (or back) no longer blanks the window. The page briefly drew the
+  old data with the new layout; it now waits for the right data.
+- A page that hits an error now shows the error with Try again and Reload page, instead of a blank window. The
+  sidebar and app bar stay usable.
+
 ## 4.0.3
 
 **Phones**

@@ -1331,3 +1331,4 @@ mark.lqm { background: color-mix(in srgb, var(--warn) 32%, transparent); color: 
   .set-actions { padding: 10px 12px; }
   .set-actions .spacer { flex-basis: 100%; height: 0; }
 }
+.page-crash { margin: 16px; display: flex; flex-direction: column; gap: 8px; } .page-crash .muted { color: var(--text-2, inherit); font-family: var(--mono, monospace); font-size: 12.5px; }

@@ -1,3 +1,4 @@
+import { PageGuard } from './components/PageGuard';
 import { Resizer, saveWidth, storedWidth } from './components/Resizer';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { FluentProvider, Spinner } from '@fluentui/react-components';
@@ -187,6 +188,7 @@ export function App() {
           <main className="main">
             <SafeModeBanner />
             <div className="page-anim" key={loc.pathname.split('/').slice(0, 2).join('/')}>
+              <PageGuard at={loc.pathname + loc.search}>
               <Routes>
                 {TABS.map((t) => <Route key={t.id} path={t.path} element={<NeedBoard tab={t.id}>{tabEl(t.id)}</NeedBoard>} />)}
                 <Route path="/x/:addon/:page" element={<AddonPage {...pp} />} />
@@ -196,6 +198,7 @@ export function App() {
                 <Route path="/users" element={<Navigate to="/settings/users" replace />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
+              </PageGuard>
             </div>
           </main>
           <Palette open={palette} onClose={() => setPalette(false)} />
