@@ -68,9 +68,17 @@ Always on:
   `VM.GuestAgent.Audit` (PVE 9) or `VM.Monitor` (PVE 8) on top of PVEAuditor.
 
 - **Board**: items, snooze/mute/resolve, to-dos, notes, history, maintenance windows, knowns, views, CSV export.
-- **Knowns**: facts from the operator ("Brimstone is down on purpose", "no backups wanted"), on the Needs action page or
-  `setup.py knowns`. Every one goes into "Resolve with AI" runs and AI briefs as true. One with a *covers* match (a source,
-  part of an item key or title, or a glob such as `uptime:pip*`) moves the open items it covers from Needs action to Expected.
+- **Knowns**: facts from the operator ("Brimstone is down on purpose", "no backups wanted"). Add them on the Needs action
+  page, with **Mark as known…** on any item, event or log line, or with `setup.py knowns`. Every known that is in force
+  goes into "Resolve with AI" runs and AI briefs as true. A known with a rule (source, host, key glob, text or regex,
+  severity) also acts on what it covers, in board items, Events and/or Logs:
+  - **Expected**: off Needs action, listed under Expected.
+  - **Suppress**: hidden as noise, counted, and listed under Suppressed / "hidden by knowns".
+  - **Lower severity**: stays in the list, at a lower severity.
+  - **Auto-resolve**: covered open items are resolved, and reopen if they fire again.
+
+  Timing is **always**, **until** a date, or **recurring** (days + a time window, which may cross midnight). The editor
+  previews what a rule covers before you save.
 - **VictoriaLogs and board disk checks**.
 - **GeoIP**: `board.geoip`.
   - `dbip`: DB-IP Lite. The worker downloads it monthly, no account needed. Attribution goes on the Edge tab, as

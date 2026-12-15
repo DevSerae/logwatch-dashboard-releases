@@ -22,6 +22,7 @@ import re
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -1520,27 +1521,44 @@ def ua_tick():
         ua_set(want, "board (schedule)" if cur.get("sched") else "board (timer)")
 
 
+_HITS_BUSY = threading.Lock()
+
+
 def hits(con, max_age=60):
-    """Per-rule hit counts (24 h) from every node, cached. Keys: AppSec rule names, 'l4:<id>' / 'l4:ban' for port proxies."""
-    c = db.kv_get(con, "waf_hits", {})
+    """Per-rule hit counts (24 h) from every node, cached. Keys: AppSec rule names, 'l4:<id>' / 'l4:ban' for port proxies.
+    Never waits on the nodes: a stale cache is returned as it is and refreshed in the background (one refresh at a time),
+    so an unreachable edge node can't hold the WAF tab for the SSH timeouts."""
+    c = db.kv_get(con, "waf_hits", {}) or {}
     if c.get("ts", 0) > time.time() - max_age or not (NODES or L4_NODES):
         return c
-    rules = {}
-    for n, role in [(n, "waf") for n in NODES] + [(n, "l4waf") for n in L4_NODES]:
-        r = wafctl(n, "hits 24", timeout=40, role=role)
-        for k, v in (r.get("rules") or {}).items():
-            k = f"l4:{k}" if role == "l4waf" else k
-            x = rules.setdefault(k, {"hits": 0, "ips": 0, "last": "", "packets": 0})
-            x["hits"] += v["hits"]; x["ips"] += v["ips"]; x["last"] = max(x["last"], v["last"] or ""); x["packets"] += v.get("packets") or 0
-    dyn = {}
-    for n in L4_NODES:   # dynamic list members (agent v3)
-        r = wafctl(n, "list", timeout=30, role="l4waf")
-        for lid, members in (r.get("lists") or {}).items():
-            dyn.setdefault(lid, []).extend(dict(m, node=n) for m in members)
-    c = {"ts": time.time(), "rules": rules, "dyn": dyn}
-    db.kv_set(con, "waf_hits", c)
-    agents_check(con)
+    if _HITS_BUSY.acquire(blocking=False):
+        threading.Thread(target=_hits_refresh, name="waf-hits", daemon=True).start()
     return c
+
+
+def _hits_refresh():
+    try:
+        jobs = [(n, "waf", "hits 24", 40) for n in NODES] + [(n, "l4waf", "hits 24", 40) for n in L4_NODES] \
+            + [(n, "l4waf", "list", 30) for n in L4_NODES]   # dynamic list members (agent v3)
+        with ThreadPoolExecutor(max_workers=min(8, len(jobs) or 1)) as ex:
+            outs = list(ex.map(lambda j: (j, wafctl(j[0], j[2], timeout=j[3], role=j[1])), jobs))
+        rules, dyn = {}, {}
+        for (n, role, cmd, _), r in outs:
+            if cmd == "list":
+                for lid, members in (r.get("lists") or {}).items():
+                    dyn.setdefault(lid, []).extend(dict(m, node=n) for m in members)
+                continue
+            for k, v in (r.get("rules") or {}).items():
+                k = f"l4:{k}" if role == "l4waf" else k
+                x = rules.setdefault(k, {"hits": 0, "ips": 0, "last": "", "packets": 0})
+                x["hits"] += v["hits"]; x["ips"] += v["ips"]; x["last"] = max(x["last"], v["last"] or ""); x["packets"] += v.get("packets") or 0
+        with db.connect() as con:
+            db.kv_set(con, "waf_hits", {"ts": time.time(), "rules": rules, "dyn": dyn})
+            agents_check(con)
+    except Exception as e:
+        print(f"waf: hit counts refresh failed: {type(e).__name__}: {e}", flush=True)
+    finally:
+        _HITS_BUSY.release()
 
 
 def agents_check(con):

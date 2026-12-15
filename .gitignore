@@ -7,3 +7,6 @@ __pycache__/
 /.venv/
 /installer-prompts/
 dist/
+/web/node_modules/
+/app/static/app/
+web/tsconfig.tsbuildinfo

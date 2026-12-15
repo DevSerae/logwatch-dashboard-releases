@@ -99,11 +99,16 @@ def parse_nft(node, line, ports):
 
 
 def parse(node, line, ports):
-    if line.startswith("["):
-        return parse_npm(node, line)
-    if "lw-conn:" in line or "lw-drop:" in line:
-        return parse_nft(node, line, ports)
-    return parse_combined(node, line)
+    # one odd line (a timestamp in another format, a non-numeric field) counts as unparsed; raising here would fail
+    # the whole batch, and since the read state only advances on success, every later run would hit the same line
+    try:
+        if line.startswith("["):
+            return parse_npm(node, line)
+        if "lw-conn:" in line or "lw-drop:" in line:
+            return parse_nft(node, line, ports)
+        return parse_combined(node, line)
+    except (ValueError, TypeError, OverflowError):
+        return None
 
 
 def fetch(host, state):

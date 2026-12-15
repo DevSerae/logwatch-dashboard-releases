@@ -13,7 +13,6 @@ board.open_role / cf_access.role (default admin) unless the Access e-mail belong
 import hashlib
 import hmac
 import ipaddress
-import secrets
 import time
 
 import httpx

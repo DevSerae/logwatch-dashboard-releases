@@ -10,7 +10,7 @@
 #   --fix       run logfwd.sh / install-agent.sh for whatever is missing (needs --pubkey for roles)
 # Exit code: 0 all good, 1 something missing (after --fix: still missing).
 set -uo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit 1
 BOARD=""; SYSLOG=0; ROLES=""; PUB=""; CS=0; FIX=0
 while [ $# -gt 0 ]; do
   case "$1" in

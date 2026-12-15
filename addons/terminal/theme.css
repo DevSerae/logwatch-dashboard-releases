@@ -1,0 +1,15 @@
+/* Terminal: everything is scoped to html[data-addon-theme='terminal']. */
+html[data-addon-theme='terminal'] { --fs: 13.5px; }
+html[data-addon-theme='terminal'] body { letter-spacing: -.01em; }
+html[data-addon-theme='terminal'] .side { border-right: 1px solid var(--stroke2); }
+html[data-addon-theme='terminal'] .appbar { border-bottom: 1px solid var(--stroke2); }
+html[data-addon-theme='terminal'] .composer { border-radius: var(--r) !important; }
+html[data-addon-theme='terminal'] .md h1, html[data-addon-theme='terminal'] .md h2, html[data-addon-theme='terminal'] .md h3 { font-weight: 600; text-transform: lowercase; }
+html[data-addon-theme='terminal'] .md h1::before { content: '# '; color: var(--accent); }
+html[data-addon-theme='terminal'] .md h2::before { content: '## '; color: var(--accent); }
+html[data-addon-theme='terminal'] .md h3::before { content: '### '; color: var(--accent); }
+/* boolean settings arrive as 1/0, so they can drive opacity directly */
+html[data-addon-theme='terminal'] body::after {
+  content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 9999; opacity: var(--term-scan, 0);
+  background: repeating-linear-gradient(0deg, rgba(255, 255, 255, .018) 0 1px, transparent 1px 3px);
+}

@@ -74,7 +74,7 @@ def _transient(e):
 
 def worker(con):
     last, req = db.kv_get(con, "last_collect", 0) or 0, db.kv_get(con, "collect_requested", 0) or 0
-    fix = [{"text": "The worker container runs every check. Restart the dashboard (Restart in Settings), or on the board VM:",
+    fix = [{"text": "The worker container runs every check. Restart the dashboard (Settings › Updates › Restart), or on the board VM:",
             "cmd": f"cd {features.ROOT} && docker compose restart worker && docker compose logs --tail 50 worker"}]
     if not last:
         return _r(WARN, "The checks have never run yet (a fresh install runs them within a minute).", fix)
@@ -412,7 +412,10 @@ def clean_custom(c):
         expect = "rows"
     if kind == "http" and expect and not re.fullmatch(r"\d{3}", expect):
         raise ValueError("expected status must be a 3-digit code (empty = any below 400)")
-    mins = max(1, min(1440, int(c.get("mins") or 60))) if kind == "logsql" else None
+    try:
+        mins = max(1, min(1440, int(c.get("mins") or 60))) if kind == "logsql" else None
+    except (TypeError, ValueError):
+        raise ValueError("the time window must be a number of minutes (1-1440)")
     return {"id": "c:" + uuid.uuid4().hex[:8], "name": name, "kind": kind, "target": target, "expect": expect, "tier": tier, "mins": mins}
 
 

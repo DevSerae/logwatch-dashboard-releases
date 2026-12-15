@@ -57,11 +57,11 @@ def auto_on(con):
 def next_auto_at(now=None):
     """Next local AUTO_AT (HH:MM) as epoch seconds."""
     now = dt.datetime.fromtimestamp(now or time.time())
-    try:
+    try:   # a typo like "25:00" or "3" falls back to 03:00 instead of failing every check
         h, m = (int(x) for x in AUTO_AT.split(":"))
+        t = now.replace(hour=h, minute=m, second=0, microsecond=0)
     except ValueError:
-        h, m = 3, 0
-    t = now.replace(hour=h, minute=m, second=0, microsecond=0)
+        t = now.replace(hour=3, minute=0, second=0, microsecond=0)
     return (t if t > now else t + dt.timedelta(days=1)).timestamp()
 
 
@@ -108,9 +108,26 @@ def request(version, at, by):
         raise ValueError("bad version")
     if vt(version) <= vt(current()):
         raise ValueError(f"{version} is not newer than {current()}")
+    _write_request({"action": "update", "version": version, "at": int(at), "by": by, "requested": int(time.time())})
+
+
+def _write_request(d):
     tmp = REQUEST.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"version": version, "at": int(at), "by": by, "requested": int(time.time())}))
+    tmp.write_text(json.dumps(d))
     tmp.replace(REQUEST)
+
+
+def request_rollback(by):
+    """Go back to the version before this one: update.sh restores its newest backup of that version (code, config,
+    secrets; data/ stays as it is), rebuilds and health-checks, and puts this version back if that fails."""
+    beat = _read(BEAT) or {}
+    prev = str(beat.get("prev") or "")
+    if not VER_RE.match(prev) or vt(prev) >= vt(current()):
+        raise ValueError("there's no older version backed up on the board's VM")
+    if REQUEST.exists():
+        raise ValueError("an update is already queued: cancel it first")
+    _write_request({"action": "rollback", "version": prev, "at": int(time.time()), "by": by, "requested": int(time.time())})
+    return prev
 
 
 def cancel():
@@ -128,4 +145,6 @@ def state(con):
             "check": CHECK, "auto": auto_on(con), "auto_at": AUTO_AT, "repo": REPO,
             "skip": db.kv_get(con, "update_skip", ""), "later": db.kv_get(con, "update_later", 0),
             "request": _read(REQUEST), "status": status if status.get("at", 0) > time.time() - 7 * 86400 else {},
-            "updater": bool(beat) and beat.get("at", 0) > time.time() - 3600}
+            "updater": bool(beat) and beat.get("at", 0) > time.time() - 3600, "check_hours": CHECK_HOURS,
+            "seen": beat.get("at", 0), "agent": str(beat.get("agent") or ""),
+            "prev": prev if VER_RE.match(prev := str(beat.get("prev") or "")) and vt(prev) < vt(current()) else ""}

@@ -10,9 +10,11 @@
   mfa-reset NAME                           turn off MFA (lost phone); they set it up again at next sign-in
   signout NAME                             sign NAME out everywhere
   policy [--mfa-required on|off] [--url https://board.example.com]
-  knowns list | knowns add TEXT [--match M] | knowns edit ID TEXT [--match M] | knowns rm ID
-                                           facts the AI and briefs treat as true; --match moves the items it covers
-                                           (source, part of a key/title, or a glob) from Needs action to Expected
+  knowns list | knowns add TEXT [rule] | knowns edit ID [TEXT] [rule] | knowns on|off|rm ID
+                                           facts the AI and briefs treat as true. rule: --host H --source S --key GLOB
+                                           --text T --match M (any of source/key/title) --action expected|suppress|
+                                           lower|resolve --lower-to SEV --scope items,events,logs. Timing (expires,
+                                           recurring) is set on the board
   sso list | sso on ID | sso off ID | sso remove ID
   sso add --kind google|microsoft|discord|github|oidc --client-id X [--id ID] [--label L] [--issuer URL|TENANT]
           [--auto-role admin|auditor] [--domains a.com,b.com] [--trust-email]   (client secret from stdin)
@@ -23,6 +25,7 @@ import sys
 import time
 
 import db
+import knowns as K
 import sso
 import users
 
@@ -59,35 +62,45 @@ def cmd_list(con, a):
 
 def cmd_knowns(con, a):
     if a.op == "list":
-        rows = db.knowns(con)
+        rows = K.load(con)
         if not rows:
-            out("no knowns yet: knowns add \"Brimstone is down on purpose\" --match brimstone")
+            out("no knowns yet: knowns add \"Brimstone is down on purpose\" --host brimstone")
         for k in rows:
-            out(f"{k['id']:>3}  {k['text']}" + (f"   [match: {k['match']}]" if k["match"] else ""))
+            out(f"{k['id']:>3}  {k['text']}" + (f"   [{K.describe(k)}]" if k["has_rule"] else "") + ("" if k["enabled"] else "   (off)"))
         return
-    if a.op in ("add", "edit"):
-        args = list(a.rest)
-        kid = None
-        if a.op == "edit":
-            if not args or not args[0].isdigit():
-                raise users.UserError("knowns edit ID TEXT [--match M]")
-            kid = int(args.pop(0))
-        text = " ".join(" ".join(args).split())[:500]
-        if not text:
-            raise users.UserError("no text")
-        match = " ".join((a.match or "").split())[:120]
-        if kid is None:
-            con.execute("INSERT INTO knowns(text, match, who, created) VALUES(?,?,?,?)", (text, match, "cli", time.time()))
-            out(f"added: {text}" + (f" [match: {match}]" if match else ""))
-        else:
-            if not con.execute("UPDATE knowns SET text=?, match=? WHERE id=?", (text, match, kid)).rowcount:
-                raise users.UserError(f"no known {kid}")
-            out(f"updated {kid}")
+    if a.op in ("on", "off", "rm"):
+        if not a.rest or not a.rest[0].isdigit():
+            raise users.UserError(f"knowns {a.op} ID (see knowns list)")
+        kid = int(a.rest[0])
+        n = (con.execute("DELETE FROM knowns WHERE id=?", (kid,)) if a.op == "rm" else
+             con.execute("UPDATE knowns SET enabled=?, updated=? WHERE id=?", (int(a.op == "on"), time.time(), kid))).rowcount
+        if not n:
+            raise users.UserError(f"no known {kid}")
+        out(f"{ {'rm': 'removed', 'on': 'turned on', 'off': 'turned off'}[a.op]} {kid}")
         return
-    if a.op == "rm":
-        if not a.rest or not a.rest[0].isdigit() or not con.execute("DELETE FROM knowns WHERE id=?", (int(a.rest[0]),)).rowcount:
-            raise users.UserError("knowns rm ID (see knowns list)")
-        out(f"removed {a.rest[0]}")
+    args = list(a.rest)
+    kid, cur = None, {}
+    if a.op == "edit":
+        if not args or not args[0].isdigit():
+            raise users.UserError("knowns edit ID [TEXT] [rule options]")
+        kid = int(args.pop(0))
+        cur = next((k for k in K.load(con) if k["id"] == kid), None)
+        if cur is None:
+            raise users.UserError(f"no known {kid}")
+    rule = dict(cur.get("rule") or {})
+    for f in ("host", "source", "key", "text", "match"):
+        v = getattr(a, f)
+        if v is not None:
+            rule["any" if f == "match" else f] = v
+    b = {"text": " ".join(args) or cur.get("text", ""), "rule": rule, "action": a.action or cur.get("action"),
+         "lower_to": a.lower_to or cur.get("lower_to"), "scope": a.scope.split(",") if a.scope else cur.get("scope"),
+         "timing": cur.get("timing"), "enabled": cur.get("enabled", True)}
+    try:
+        k = K.clean(b)
+    except ValueError as e:
+        raise users.UserError(str(e))
+    kid = K.save(con, k, kid, "cli")
+    out(f"{'updated' if a.op == 'edit' else 'added'} {kid}: {k['text']}" + (f" [{K.describe(k)}]" if K.has_rule(k['rule']) else ""))
 
 
 def cmd_sso(con, a):
@@ -193,9 +206,11 @@ def main():
     x.add_argument("--mfa-required", choices=("on", "off"))
     x.add_argument("--url")
     x = s.add_parser("knowns")
-    x.add_argument("op", choices=("list", "add", "edit", "rm"))
+    x.add_argument("op", choices=("list", "add", "edit", "on", "off", "rm"))
     x.add_argument("rest", nargs="*")
-    x.add_argument("--match", default="")
+    for f in ("--match", "--host", "--source", "--key", "--text", "--lower-to", "--scope"):
+        x.add_argument(f)
+    x.add_argument("--action", choices=K.ACTIONS)
     x = s.add_parser("sso")
     x.add_argument("op", choices=("list", "add", "on", "off", "remove"))
     x.add_argument("target", nargs="?")

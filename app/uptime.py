@@ -82,7 +82,10 @@ def probe_udp(t):
     """Send the payload; up = any reply (and it contains "contains", if set). Without a payload or reply
     expectation, up = no ICMP port-unreachable within the timeout (UDP has no handshake)."""
     t0 = time.time()
-    payload = (t.get("payload") or "").encode().decode("unicode_escape").encode("latin-1")
+    try:
+        payload = (t.get("payload") or "").encode().decode("unicode_escape").encode("latin-1")
+    except (UnicodeError, ValueError):   # a bad escape (\x without hex) or a character outside latin-1
+        return False, None, None, "payload: bad escape or non-latin-1 character (use \\xNN for bytes)"
     try:
         info = socket.getaddrinfo(t["host"], t["port"], type=socket.SOCK_DGRAM)[0]
         with socket.socket(info[0], socket.SOCK_DGRAM) as s:

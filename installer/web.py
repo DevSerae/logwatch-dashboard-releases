@@ -500,7 +500,7 @@ def serve_edit(a):
     tf.unlink(missing_ok=True)
     try:
         TOKEN = json.loads(raw).get("token") or ""
-    except ValueError:
+    except (ValueError, AttributeError):   # plain token (update.sh writes it bare; an all-digit one parses as a number)
         TOKEN = raw
     if len(TOKEN) < 20:
         sys.exit("token too short")

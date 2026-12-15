@@ -6,6 +6,7 @@ import ipaddress
 import shutil
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 
 import httpx
@@ -14,7 +15,7 @@ from settings import DATA, section, secret
 
 GEO = DATA / "geo"
 COUNTRY, ASN = GEO / "country.mmdb", GEO / "asn.mmdb"
-_db = {"at": None, "c": None, "a": None}
+_db = {"at": None, "c": None, "a": None, "checked": 0.0}
 _cache = {}
 
 
@@ -37,10 +38,14 @@ def _open():
 
 def geo(ip):
     """(country ISO code | "LAN" | "?", "<asn> <org>" | "private" | "?")."""
+    if time.time() - _db["checked"] > 300:   # pick up databases the worker downloaded/refreshed since (other process)
+        _db["checked"] = time.time()
+        old = _db["at"]
+        _open()
+        if _db["at"] != old:
+            _cache.clear()
     if ip in _cache:
         return _cache[ip]
-    if not _cache:
-        _open()
     cn, asn = "?", "?"
     try:
         a = ipaddress.ip_address(ip)
@@ -56,7 +61,6 @@ def geo(ip):
         pass
     if len(_cache) > 50000:
         _cache.clear()
-        _open()
     _cache[ip] = (cn, asn)
     return cn, asn
 

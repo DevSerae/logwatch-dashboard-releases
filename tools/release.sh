@@ -8,7 +8,11 @@ cd "$(dirname "$0")/.."
 ver="$(cat VERSION)"
 [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad VERSION: $ver" >&2; exit 1; }
 rm -rf dist && mkdir -p dist/stage/logwatch-dashboard
+# The web app ships prebuilt (app/static/app), so hosts never need Node.
+(cd web && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npx tsc -b && npm run build)
+[ -f app/static/app/index.html ] || { echo "web build missing" >&2; exit 1; }
 git ls-files -co --exclude-standard -z | grep -zv '^dist/' | grep -zv '^assets/' | tar --null -T - -cf - | tar -C dist/stage/logwatch-dashboard -xf -
+cp -r app/static/app dist/stage/logwatch-dashboard/app/static/app
 for f in secrets data config/config.yaml .env docker-compose.override.yml; do
   [ ! -e "dist/stage/logwatch-dashboard/$f" ] || { echo "refusing: $f is in the release" >&2; exit 1; }
 done

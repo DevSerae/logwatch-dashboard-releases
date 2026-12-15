@@ -18,6 +18,7 @@ import httpx
 from pathlib import Path
 
 import db
+import knowns as K
 import remote
 from common import iso, ms_iso, vl, vl_push, vl_ts
 from settings import CONFIG, DATA, VL, mod, secret, section, ssh_hosts
@@ -225,17 +226,6 @@ def unifi_pages(con, path, kv):
             break
     db.kv_set(con, kv, max(since, end))
     return out
-
-
-def ms_iso(ms):
-    return dt.datetime.fromtimestamp(ms / 1000, dt.timezone.utc).isoformat(timespec="milliseconds")
-
-
-def vl_push(rows):
-    if rows:
-        httpx.post(f"{VL}/insert/jsonline", params={"_stream_fields": "type,hostname", "_msg_field": "msg",
-                                                    "_time_field": "time"},
-                   content="\n".join(json.dumps(r) for r in rows), timeout=60).raise_for_status()
 
 
 MAC_RE = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", re.I)
@@ -1357,6 +1347,12 @@ def main():
                                f"{type(e).__name__}: {e}"[:500], "info", kind="condition")
                 traceback.print_exc(file=sys.stderr)
         db.clear_conditions(con, "logwatch", failed)
+        try:   # knowns set to auto-resolve close what they cover now, not when someone next opens the board
+            ks = [k for k in K.load(con) if k["action"] == "resolve"]
+            if ks:
+                K.apply_items(con, ks, [dict(r) for r in con.execute("SELECT * FROM items WHERE state='open'")], time.time())
+        except Exception as e:
+            print(f"knowns: {e}", file=sys.stderr)
         db.kv_set(con, "window_end", now)
         db.kv_set(con, "last_collect", time.time())  # end time: a "Run checks" request made mid-run counts as served
         db.kv_set(con, "collectors", runs)

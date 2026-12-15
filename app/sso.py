@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS sso_providers (
 );
 """
 _disc = {}
+OPEN_KINDS = ("google", "github", "discord")   # anyone can have an account there: auto-create needs a domain list
 
 
 class SSOError(ValueError):
@@ -98,6 +99,8 @@ def save(con, f):
     if role not in ("",) + users.ROLES:
         raise SSOError("bad auto-create role")
     domains = ",".join(d.strip().lower().lstrip("@") for d in (f.get("domains") or "").split(",") if d.strip())
+    if role and kind in OPEN_KINDS and not domains:
+        raise SSOError(f"auto-create on {PRESETS[kind]['label']} needs e-mail domains: anyone with an account there could sign in")
     label = (f.get("label") or "").strip()[:40] or PRESETS[kind]["label"]
     con.execute("INSERT INTO sso_providers(id, kind, label, client_id, client_secret, issuer, auto_role, domains, "
                 "trust_email, enabled, created) VALUES(?,?,?,?,?,?,?,?,?,1,?) ON CONFLICT(id) DO UPDATE SET "
@@ -199,6 +202,8 @@ def match_or_create(con, p, emails):
     if u or not p["auto_role"] or not emails:
         return u
     allowed = [d for d in p["domains"].split(",") if d]
+    if not allowed and p["kind"] in OPEN_KINDS:   # saved before domains were required: never open to the whole internet
+        return None
     email = next((e.lower() for e in emails if not allowed or e.lower().rsplit("@", 1)[-1] in allowed), None)
     if not email:
         return None

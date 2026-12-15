@@ -1,6 +1,6 @@
 """SQLite state for the board: action items, events, host check-ins, uptime, maintenance, AI runs."""
-import fnmatch
 import json
+import os
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -198,18 +198,33 @@ MIGRATIONS = [("items", "note", "TEXT NOT NULL DEFAULT ''"), ("items", "due", "R
               # AI approvals: ask = the one action a run wants the operator's OK for (outcome needs_approval), decision =
               # approved | denied once someone answered, approved = the action a follow-up run was cleared to carry out
               ("ai_runs", "ask", "TEXT NOT NULL DEFAULT ''"), ("ai_runs", "decision", "TEXT NOT NULL DEFAULT ''"),
-              ("ai_runs", "decided_by", "TEXT NOT NULL DEFAULT ''"), ("ai_runs", "approved", "TEXT NOT NULL DEFAULT ''")]
+              ("ai_runs", "decided_by", "TEXT NOT NULL DEFAULT ''"), ("ai_runs", "approved", "TEXT NOT NULL DEFAULT ''"),
+              # 4.0 knowns: structured rule (JSON), what to do with what it covers, when, and where (knowns.py)
+              ("knowns", "rule", "TEXT NOT NULL DEFAULT '{}'"), ("knowns", "action", "TEXT NOT NULL DEFAULT 'expected'"),
+              ("knowns", "lower_to", "TEXT NOT NULL DEFAULT 'info'"), ("knowns", "scope", "TEXT NOT NULL DEFAULT 'items'"),
+              ("knowns", "timing", "TEXT NOT NULL DEFAULT '{}'"), ("knowns", "enabled", "INTEGER NOT NULL DEFAULT 1"),
+              ("knowns", "hits", "INTEGER NOT NULL DEFAULT 0"), ("knowns", "last_hit", "REAL"), ("knowns", "updated", "REAL")]
+MIGRATE_FNS = []   # one-time data migrations (con) → None; must be idempotent
+
+
+_ready = set()   # DB files whose schema + migrations ran in this process (each request opens several connections)
 
 
 @contextmanager
 def connect(path=DB_PATH):
+    fresh = path not in _ready or not os.path.exists(path)
     con = sqlite3.connect(path, timeout=30)
     con.row_factory = sqlite3.Row
-    con.execute("PRAGMA journal_mode=WAL")
-    con.executescript(SCHEMA)
-    for table, col, decl in MIGRATIONS:
-        if col not in {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}:
-            con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+    if fresh:
+        con.execute("PRAGMA journal_mode=WAL")   # persistent: stored in the file
+        con.executescript(SCHEMA)
+        for table, col, decl in MIGRATIONS:
+            if col not in {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}:
+                con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+        for fn in MIGRATE_FNS:
+            fn(con)
+        con.commit()
+        _ready.add(path)
     try:
         yield con
         con.commit()
@@ -287,26 +302,9 @@ def in_maint(windows, key, source):
 
 
 def knowns(con):
-    return [dict(r) for r in con.execute("SELECT id, text, match, who, created FROM knowns ORDER BY id")]
-
-
-def known_for(knowns, key, source, title=""):
-    """The first known whose match covers an item: a source name, part of the item key or title (case-insensitive),
-    or a glob with * / ? on the key. None when no known matches (knowns without a match only inform the AI)."""
-    k, s, t = key.lower(), source.lower(), (title or "").lower()
-    for kn in knowns:
-        m = (kn.get("match") or "").strip().lower()
-        if not m:
-            continue
-        if m == s or m in k or m in t or (("*" in m or "?" in m) and fnmatch.fnmatchcase(k, m)):
-            return kn
-    return None
-
-
-def knowns_text(knowns):
-    """Markdown list for prompts (AI runs, briefs); empty string when there are none."""
-    return "\n".join(f"- {kn['text']}" + (f" (covers board items matching `{kn['match']}`)" if kn.get("match") else "")
-                     for kn in knowns)
+    """Every known, parsed (see knowns.py)."""
+    import knowns as K
+    return K.load(con)
 
 
 def prune(con, days=30):

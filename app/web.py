@@ -13,6 +13,7 @@ import ipaddress
 import json
 import re
 import secrets
+import threading
 import time
 import socket
 import uuid
@@ -23,8 +24,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 from fastapi import Body, FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
-from jinja2 import Environment, FileSystemLoader, select_autoescape
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
 import auth
 import sso
@@ -40,18 +40,19 @@ from geo import geo as _geo, provider as geo_provider
 from settings import BOARD, DATA, HOST_LABEL, MODULES, TITLE, VL, mod, secret, section, ssh_hosts
 import waf
 import logdetail
+import addons
+import knowns as K
 
 FRAME_ANCESTORS = " ".join(["'self'"] + [str(x) for x in BOARD.get("frame_ancestors") or []])
 COOKIE_SECURE = bool(BOARD.get("cookie_secure", True))
-OPEN_PATHS = ("/login", "/auth/sso/", "/healthz", "/static/")
-VIEWER_POSTS = ("/login", "/auth/", "/logout", "/account", "/select/", "/api/waf/simulate", "/api/waf/preview")  # auditors may POST these
-ADMIN_PAGES = ("/users", "/setup")
-ENROLL_OK = ("/account", "/logout")  # reachable while a required MFA set-up is pending
+OPEN_PATHS = ("/login", "/auth/sso/", "/healthz", "/static/", "/api/public/")
+VIEWER_POSTS = ("/login", "/auth/", "/logout", "/account", "/api/me/", "/select/", "/api/waf/simulate", "/api/waf/preview",
+                "/api/x/")  # auditors may POST these (/api/x/: extension routes, owner-only ones are checked there)
+VIEWER_RE = re.compile(r"/api/addons/[a-z0-9-]+/data$")  # an auditor's own add-on data
+ADMIN_PAGES = ("/users", "/api/users", "/setup")
+ENROLL_OK = ("/account", "/settings/account", "/logout", "/api/me")  # reachable while a required MFA set-up is pending
 TOKEN_PATHS = ("/api/runner/", "/api/ingest")
 
-env = Environment(loader=FileSystemLoader(Path(__file__).parent / "templates"), autoescape=select_autoescape())
-env.globals["board_version"] = updates.current
-env.globals["min_pw"] = users.MIN_PW
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 with db.connect() as _con:
     users.ensure(_con)
@@ -114,12 +115,12 @@ async def guard(request: Request, call_next):
                 must = users.policy(con)["mfa_required"]
             if must:
                 if request.method == "GET" and not path.startswith(("/api/", "/select/")):
-                    return RedirectResponse("/account?enroll=1", status_code=303)
+                    return RedirectResponse("/settings/account?enroll=1", status_code=303)
                 return Response("set up MFA first (Account)", status_code=403, media_type="text/plain")
-        if acct["role"] != "admin" and ((request.method != "GET" and not path.startswith(VIEWER_POSTS))
+        if acct["role"] != "admin" and ((request.method != "GET" and not path.startswith(VIEWER_POSTS) and not VIEWER_RE.match(path))
                                         or path.startswith(ADMIN_PAGES)):
             return Response("read-only account: ask an admin", status_code=403, media_type="text/plain")
-    if request.method == "POST" and not path.startswith(TOKEN_PATHS):
+    if request.method not in ("GET", "HEAD", "OPTIONS") and not path.startswith(TOKEN_PATHS):
         try:
             same_origin(request)
         except HTTPException as e:
@@ -137,7 +138,9 @@ def healthz():
 
 
 def safe_next(n):
-    return n if isinstance(n, str) and n.startswith("/") and not n.startswith("//") else "/"
+    # "/\\evil.com" counts as "//evil.com" in browsers; control characters get stripped by them too
+    return n if isinstance(n, str) and n.startswith("/") and not n.startswith("//") and "\\" not in n \
+        and not any(ord(c) < 32 for c in n) else "/"
 
 
 def board_base(request: Request, pol=None):
@@ -171,10 +174,10 @@ def set_cookie(resp, name, value, hours, path="/", request=None):
     resp.set_cookie(name, value, max_age=int(hours * 3600), path=path, httponly=True, secure=secure, samesite="lax")
 
 
-def signed_in(con, request, u, via, nxt):
+def signed_in(con, request, u, via, nxt, json_reply=False):
     users.touch_login(con, u["name"], request.state.ip, via)
     db.add_event(con, "auth", f"{u['name']} signed in ({via})", f"from {request.state.ip}")
-    resp = RedirectResponse(safe_next(nxt), status_code=303)
+    resp = JSONResponse({"ok": True, "next": safe_next(nxt)}) if json_reply else RedirectResponse(safe_next(nxt), status_code=303)
     set_cookie(resp, auth.COOKIE, auth.make_session(users.get(con, u["name"]), "o" if via.startswith("sso") else "s"),
                auth.SESSION_HOURS, request=request)
     resp.delete_cookie(auth.PENDING)
@@ -196,17 +199,19 @@ def cookie_dropped(request):
     return COOKIE_SECURE and not auth.is_https(request)
 
 
-@app.get("/login", response_class=HTMLResponse)
-def login_page(request: Request, next: str = "/", err: str = "", step: str = ""):
+@app.get("/api/public/login")
+def login_info(request: Request, step: str = ""):
+    """What the sign-in page shows: whether any user exists, SSO buttons, and whether a pending MFA step is still valid."""
     with db.connect() as con:
         configured = con.execute("SELECT COUNT(*) FROM users").fetchone()[0] > 0
-        provs = [sso.public(p) for p in sso.providers(con, True)]
-    if step == "mfa" and not auth.read_session(request.cookies.get(auth.PENDING), ("m",)):
-        step, err = "", err or "expired"
-    if cookie_dropped(request):
-        err = "insecure"
-    return env.get_template("login.html").render(title=TITLE, next=safe_next(next), err=LOGIN_ERR.get(err, ""),
-                                                 configured=configured, providers=provs, step=step)
+        provs = [{"id": p["id"], "label": p["label"], "kind": p["kind"]} for p in sso.providers(con, True)]  # no config to strangers
+    return {"title": TITLE, "configured": configured, "providers": provs, "errors": LOGIN_ERR,
+            "insecure": cookie_dropped(request), "version": updates.current(),
+            "mfa_pending": bool(auth.read_session(request.cookies.get(auth.PENDING), ("m",)))}
+
+
+def login_err(code):
+    return JSONResponse({"ok": False, "err": code, "msg": LOGIN_ERR.get(code, code)}, status_code=401)
 
 
 @app.post("/login")
@@ -214,34 +219,34 @@ def login_post(request: Request, username: str = Form(""), password: str = Form(
     ip, nxt = request.state.ip, safe_next(next)
     if cookie_dropped(request):
         print(f"login over plain http from {ip} refused: board.cookie_secure is on, the browser would drop the session", flush=True)
-        return RedirectResponse(f"/login?err=insecure&next={quote(nxt)}", status_code=303)
+        return login_err("insecure")
     if auth.rate_limited(ip):
-        return RedirectResponse(f"/login?err=locked&next={quote(nxt)}", status_code=303)
+        return login_err("locked")
     with db.connect() as con:
         u = users.verify_password(con, username, password)
         if not u:
             auth.fail(ip)
-            return RedirectResponse(f"/login?err=bad&next={quote(nxt)}", status_code=303)
+            return login_err("bad")
         if u["totp_on"]:
-            resp = RedirectResponse(f"/login?step=mfa&next={quote(nxt)}", status_code=303)
+            resp = JSONResponse({"ok": True, "step": "mfa"})
             set_cookie(resp, auth.PENDING, auth.make_session(u, "m"), 5 / 60, request=request)
             return resp
-        return signed_in(con, request, u, "password", nxt)
+        return signed_in(con, request, u, "password", nxt, json_reply=True)
 
 
 @app.post("/login/mfa")
 def login_mfa(request: Request, code: str = Form(""), next: str = Form("/")):
     ip, nxt = request.state.ip, safe_next(next)
     if auth.rate_limited(ip):
-        return RedirectResponse(f"/login?err=locked&next={quote(nxt)}", status_code=303)
+        return login_err("locked")
     u = auth.read_session(request.cookies.get(auth.PENDING), ("m",))
     if not u:
-        return RedirectResponse(f"/login?err=expired&next={quote(nxt)}", status_code=303)
+        return login_err("expired")
     with db.connect() as con:
         if not users.check_second_factor(con, u["name"], code):
             auth.fail(ip)
-            return RedirectResponse(f"/login?step=mfa&err=code&next={quote(nxt)}", status_code=303)
-        return signed_in(con, request, u, "password+mfa", nxt)
+            return login_err("code")
+        return signed_in(con, request, u, "password+mfa", nxt, json_reply=True)
 
 
 @app.get("/auth/sso/{pid}")
@@ -286,39 +291,64 @@ def sso_back(request: Request, pid: str, code: str = "", state: str = "", error:
 
 @app.post("/logout")
 def logout():
-    resp = RedirectResponse("/login", status_code=303)
+    resp = JSONResponse({"ok": True})
     resp.delete_cookie(auth.COOKIE)
     return resp
 
 
 # --- your account: password, MFA, sessions -------------------------------------------------------------------------
 
-def page(name, request, **kw):
-    return HTMLResponse(env.get_template(name).render(title=TITLE, me=request.state.account, role=request.state.role,
-                                                      **kw))
+def me_public(request, con):
+    """The signed-in account as the React app sees it (no hashes or secrets)."""
+    me = request.state.account or {}
+    u = users.get(con, me.get("name")) if me and not me.get("external") else None
+    return {"name": me.get("name") or "", "role": me.get("role") or "", "external": bool(me.get("external")),
+            "via": me.get("via") or "", "email": (u or {}).get("email") or me.get("email") or "",
+            "totp_on": bool(u and u["totp_on"]), "has_pw": bool(u and u["pw_hash"]),
+            "recovery_left": len(json.loads(u["recovery"] or "[]")) if u else 0,
+            "last_login": (u or {}).get("last_login"), "created": (u or {}).get("created"),
+            "prefs": db.kv_get(con, f"prefs:{me.get('name') or ''}", {}) if me.get("name") else {}}
 
 
-def account_page(request, msg="", err="", codes=None, setup=None):
-    me = request.state.account
+@app.get("/api/me")
+def me_get(request: Request):
     with db.connect() as con:
         pol = users.policy(con)
-        u = users.get(con, me["name"]) if not me.get("external") else None
-    left = len(json.loads(u["recovery"] or "[]")) if u else 0
-    return page("account.html", request, u=u, pol=pol, msg=msg, err=err, codes=codes, setup=setup, left=left,
-                enroll=request.query_params.get("enroll") == "1" and u and not u["totp_on"])
+        me = me_public(request, con)
+        must_enroll = bool(pol["mfa_required"] and (request.state.account or {}).get("via") == "s" and not me["totp_on"])
+        return {"user": me, "policy": pol, "must_enroll": must_enroll, "min_pw": users.MIN_PW, "title": TITLE,
+                "host_label": HOST_LABEL, "version": updates.current()}
 
 
-@app.get("/account", response_class=HTMLResponse)
-def account_get(request: Request, msg: str = ""):
-    return account_page(request, msg=msg[:200])
+@app.put("/api/me/prefs")
+async def me_prefs(request: Request):
+    """Appearance and layout preferences follow the user to other browsers (Synapse does the same)."""
+    me = request.state.account or {}
+    body = await request.json()
+    if not isinstance(body, dict) or len(json.dumps(body)) > 20000:
+        raise HTTPException(400, "prefs: a JSON object under 20 kB")
+    if not me.get("name"):
+        return {"ok": True, "stored": False}   # Access / trusted-network visitors keep them in the browser only
+    with db.connect() as con:
+        db.kv_set(con, f"prefs:{me['name']}", body)
+    return {"ok": True, "stored": True}
 
 
-@app.post("/account", response_class=HTMLResponse)
+def acct_reply(request, msg="", err="", codes=None, setup=None, cookie_user=None, con=None):
+    resp = JSONResponse({"ok": not err, "msg": msg, "err": err, "codes": codes, "setup": setup},
+                        status_code=400 if err else 200)
+    if cookie_user is not None:   # the session version moved: keep this browser signed in, others are out
+        set_cookie(resp, auth.COOKIE, auth.make_session(cookie_user, request.state.account.get("via", "s")),
+                   auth.SESSION_HOURS, request=request)
+    return resp
+
+
+@app.post("/account")
 def account_post(request: Request, op: str = Form(""), current: str = Form(""), new: str = Form(""),
                  new2: str = Form(""), code: str = Form("")):
     me = request.state.account
     if me.get("external"):
-        return account_page(request, err="You're signed in through Cloudflare Access or a trusted network, not a board account.")
+        return acct_reply(request, err="You're signed in through Cloudflare Access or a trusted network, not a board account.")
     with db.connect() as con:
         u = users.get(con, me["name"])
         pol = users.policy(con)
@@ -330,24 +360,23 @@ def account_post(request: Request, op: str = Form(""), current: str = Form(""), 
                     raise users.UserError("the new passwords don't match")
                 users.set_password(con, u["name"], new)
                 db.add_event(con, "auth", f"{u['name']} changed their password", f"from {request.state.ip}")
-                return signed_in_again(con, request, u, "/account?msg=" + quote("Password changed. Other sessions are signed out."))
+                return acct_reply(request, "Password changed. Other sessions are signed out.", cookie_user=users.get(con, u["name"]))
             if op == "mfa_start":
                 sec = users.totp_new_secret()
                 con.execute("UPDATE users SET totp_secret=? WHERE name=? AND totp_on=0", (sec, u["name"]))
                 uri = users.otpauth_uri(sec, u["name"], TITLE)
-                return account_page(request, setup={"secret": sec, "uri": uri, "qr": users.qr_svg(uri)})
+                return acct_reply(request, setup={"secret": sec, "uri": uri, "qr": users.qr_svg(uri)})
             if op == "mfa_confirm":
                 step = users.totp_match(u["totp_secret"], code)
                 if u["totp_on"] or not step:
                     uri = users.otpauth_uri(u["totp_secret"], u["name"], TITLE)
-                    return account_page(request, err="That code didn't match. Check the time on your phone and try the next code.",
-                                        setup={"secret": u["totp_secret"], "uri": uri, "qr": users.qr_svg(uri)})
+                    return acct_reply(request, err="That code didn't match. Check the time on your phone and try the next code.",
+                                      setup={"secret": u["totp_secret"], "uri": uri, "qr": users.qr_svg(uri)})
                 con.execute("UPDATE users SET totp_on=1, totp_last=?, sv=sv+1 WHERE name=?", (step, u["name"]))
                 codes = users.new_recovery_codes(con, u["name"])
                 db.add_event(con, "auth", f"{u['name']} turned on MFA", f"from {request.state.ip}")
-                resp = account_page(request, msg="MFA is on. Save these recovery codes now: they're shown only once.", codes=codes)
-                set_cookie(resp, auth.COOKIE, auth.make_session(users.get(con, u["name"]), me.get("via", "s")), auth.SESSION_HOURS, request=request)
-                return resp
+                return acct_reply(request, "MFA is on. Save these recovery codes now: they're shown only once.", codes=codes,
+                                  cookie_user=users.get(con, u["name"]))
             if op == "mfa_off":
                 if pol["mfa_required"] and me.get("via") == "s":
                     raise users.UserError("an admin requires MFA for password sign-in")
@@ -355,40 +384,32 @@ def account_post(request: Request, op: str = Form(""), current: str = Form(""), 
                     raise users.UserError("that code didn't work")
                 users.reset_mfa(con, u["name"])
                 db.add_event(con, "auth", f"{u['name']} turned off MFA", f"from {request.state.ip}", "warning")
-                return signed_in_again(con, request, u, "/account?msg=" + quote("MFA is off."))
+                return acct_reply(request, "MFA is off.", cookie_user=users.get(con, u["name"]))
             if op == "recovery":
                 if not users.check_second_factor(con, u["name"], code):
                     raise users.UserError("that code didn't work")
                 codes = users.new_recovery_codes(con, u["name"])
-                return account_page(request, msg="New recovery codes: the old ones no longer work. Save these now.", codes=codes)
+                return acct_reply(request, "New recovery codes: the old ones no longer work. Save these now.", codes=codes)
             if op == "signout_all":
                 users.sign_out_everywhere(con, u["name"])
-                resp = RedirectResponse("/login", status_code=303)
+                resp = JSONResponse({"ok": True, "msg": "Signed out everywhere.", "signed_out": True})
                 resp.delete_cookie(auth.COOKIE)
                 return resp
             raise users.UserError("unknown action")
         except users.UserError as e:
-            return account_page(request, err=str(e))
-
-
-def signed_in_again(con, request, u, to):
-    """After a change that bumped the session version: keep this browser signed in, others are out."""
-    resp = RedirectResponse(to, status_code=303)
-    set_cookie(resp, auth.COOKIE, auth.make_session(users.get(con, u["name"]), request.state.account.get("via", "s")),
-               auth.SESSION_HOURS, request=request)
-    return resp
+            return acct_reply(request, err=str(e))
 
 
 # --- users & sign-in (admins) --------------------------------------------------------------------------------------
 
-@app.get("/users", response_class=HTMLResponse)
-def users_get(request: Request, msg: str = "", err: str = ""):
+@app.get("/api/users")
+def users_get(request: Request):
     with db.connect() as con:
         pol = users.policy(con)
-        return page("users.html", request, users=users.all_users(con), pol=pol, msg=msg[:300], err=err[:300],
-                    providers=[sso.public(p) | {"redirect": sso.redirect_uri(board_base(request, pol), p["id"])}
-                               for p in sso.providers(con)],
-                    presets=sso.PRESETS, base=board_base(request, pol), roles=users.ROLES, now=time.time())
+        return {"users": users.all_users(con), "policy": pol, "presets": sso.PRESETS, "base": board_base(request, pol),
+                "roles": list(users.ROLES), "now": time.time(), "min_pw": users.MIN_PW,
+                "providers": [sso.public(p) | {"redirect": sso.redirect_uri(board_base(request, pol), p["id"])}
+                              for p in sso.providers(con)]}
 
 
 @app.post("/users")
@@ -441,10 +462,11 @@ async def users_post(request: Request):
                 raise users.UserError("unknown action")
             db.add_event(con, "auth", f"{me}: {done}"[:200], f"from {request.state.ip}")
         except (users.UserError, sso.SSOError) as e:
-            return RedirectResponse("/users?err=" + quote(str(e)), status_code=303)
+            return refuse(str(e))
+    out = {"ok": True, "msg": done}
     if op in ("role", "disable", "delete", "password", "signout", "mfa_reset") and name.lower() == (me or "").lower():
-        return RedirectResponse("/login", status_code=303)
-    return RedirectResponse("/users?msg=" + quote(done), status_code=303)
+        out["signed_out"] = True   # changed their own account: the session is gone
+    return JSONResponse(out)
 
 
 def age(ts):
@@ -469,21 +491,6 @@ def left(v):
     return "expired" if s <= 0 else age(time.time() - s)
 
 
-env.filters["age"] = age
-env.filters["fq"] = lambda v: '"' + str(v).replace('"', "") + '"' if re.search(r'[\s"]', str(v)) else str(v)
-env.filters["geo"] = _geo
-env.filters["isoage"] = lambda v: age(iso_ts(v)) if iso_ts(v) else "?"
-env.filters["left"] = left
-env.filters["gib"] = lambda b: f"{(b or 0) / 2**30:.0f}"
-env.filters["dtime"] = lambda ts: dt.datetime.fromtimestamp(ts).strftime("%b %d %H:%M") if ts else "?"
-env.filters["hsize"] = lambda b: next((f"{(b or 0) / 1000 ** i:.{0 if i < 3 else 1}f} {u}" for i, u in
-                                        [(4, "TB"), (3, "GB"), (2, "MB"), (1, "kB"), (0, "B")] if (b or 0) >= 1000 ** i), "0 B")
-env.filters["brate"] = lambda b: next((f"{(b or 0) * 8 / 1000 ** i:.{0 if i < 2 else 1}f} {u}" for i, u in
-                                        [(3, "Gb/s"), (2, "Mb/s"), (1, "kb/s"), (0, "b/s")] if (b or 0) * 8 >= 1000 ** i), "0 b/s")
-env.filters["dur"] = lambda s: (f"{int(s // 86400)}d {int(s % 86400 // 3600)}h" if s >= 86400 else
-                                f"{int(s // 3600)}h {int(s % 3600 // 60)}m" if s >= 3600 else f"{int(s // 60)}m")
-env.filters["hm"] = lambda ts: dt.datetime.fromtimestamp(ts).strftime("%H:%M") if ts else "?"
-env.filters["ddate"] = lambda ts: dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d") if ts else "?"
 SEV_ORDER = {"critical": 0, "error": 1, "warning": 2, "info": 3}
 CSCTL_HOSTS = [h["name"] for h in ssh_hosts("csctl")] if mod("crowdsec") else []
 
@@ -498,8 +505,13 @@ def viewer_ip(request: Request):
 
 
 def back(msg="", tab=""):
-    return RedirectResponse("/?" + "&".join(x for x in [f"msg={quote(msg)}" if msg else "", f"tab={tab}" if tab else ""] if x),
-                            status_code=303)
+    """A board action finished: the React app shows msg as a toast and refreshes /api/board."""
+    return JSONResponse({"ok": True, "msg": msg, "tab": tab})
+
+
+def refuse(msg, tab=""):
+    """A board action was refused (bad input, nothing to do): shown as an error toast."""
+    return JSONResponse({"ok": False, "msg": msg, "tab": tab}, status_code=400)
 
 
 def csctl(host, cmd):
@@ -561,8 +573,50 @@ TAB_OF = {"uptime": "up", "crowdsec": "edge", "traffic": "edge", "waf": "edge",
           "proxmox": "infra", "backups": "infra", "disks": "infra", "bandwidth": "infra", "wan": "infra", "expiry": "infra", "unifi": "infra"}
 
 
-@app.get("/", response_class=HTMLResponse)
-def board(request: Request, show: str = ""):
+# What the board shows changes when one of these does; a cheap fingerprint the event stream compares every few seconds.
+BOARD_SIG = """SELECT
+  (SELECT v FROM kv WHERE k='last_collect'), (SELECT v FROM kv WHERE k='collect_requested'),
+  (SELECT IFNULL(MAX(rowid), 0) FROM item_history),
+  (SELECT COUNT(*) || '/' || IFNULL(MAX(first_seen), 0) || '/' || IFNULL(SUM(state <> 'open'), 0) FROM items),
+  (SELECT IFNULL(MAX(id), 0) || '/' || COUNT(*) FROM maint), (SELECT IFNULL(MAX(id), 0) || '/' || COUNT(*) FROM knowns),
+  (SELECT IFNULL(MAX(rowid), 0) FROM waf_audit)"""
+AI_SIG = """SELECT
+  (SELECT COUNT(*) || '/' || IFNULL(MAX(created), 0) || '/' || IFNULL(MAX(started), 0) || '/' || IFNULL(MAX(finished), 0) FROM ai_runs),
+  (SELECT COUNT(*) || '/' || IFNULL(MAX(created), 0) || '/' || IFNULL(MAX(decided), 0) FROM ai_asks)"""
+
+
+def _sigs():
+    with db.connect() as con:
+        return tuple(con.execute(BOARD_SIG).fetchone()), tuple(con.execute(AI_SIG).fetchone())
+
+
+@app.get("/api/events")
+async def events_stream(request: Request):
+    """Server-sent events for the web app: {t: board} when what the board shows changed (it refetches /api/board),
+    {t: ai} when an AI run or approval changed, {t: addons} after add-ons changed, {t: addon, id, data} from an
+    extension's server code; a comment every 20 s keeps proxies from closing the stream."""
+    addons.watch(_sigs)
+    q, off = addons.bus.queue()
+
+    async def gen():
+        try:
+            yield "retry: 3000\n\n"
+            while not await request.is_disconnected():
+                try:
+                    ev = await asyncio.wait_for(q.get(), 20)
+                except asyncio.TimeoutError:
+                    yield ": keep-alive\n\n"
+                    continue
+                yield f"data: {json.dumps(ev, default=str)}\n\n"
+        finally:
+            off()
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+@app.get("/api/board")
+def board_state(request: Request):
+    """Everything the board's tabs render, in one go (the React app polls this)."""
     now = time.time()
     with db.connect() as con:
         con.execute("UPDATE items SET state='open', snooze_until=NULL WHERE state='snoozed' AND snooze_until < ?", (now,))
@@ -614,12 +668,11 @@ def board(request: Request, show: str = ""):
         tls_t = db.targets(con, "tls")
     in_maint = [i for i in items if i["kind"] != "todo" and db.in_maint(maint_now, i["key"], i["source"])]
     items = [i for i in items if i not in in_maint]
-    expected = []   # open items a known covers: off the action list, shown under Expected with the known
-    for i in items:
-        kn = i["kind"] != "todo" and db.known_for(knowns, i["key"], i["source"], i["title"])
-        if kn:
-            expected.append(dict(i, known=kn))
-    items = [i for i in items if not any(e["key"] == i["key"] for e in expected)]
+    with db.connect() as con:   # what knowns cover: Expected, Suppressed, lowered in place, or auto-resolved
+        items, expected, suppressed, _ = K.apply_items(con, knowns, items, now, who(request))
+        items.sort(key=lambda i: (SEV_ORDER.get(i["severity"], 9), -i["last_seen"]))
+    for k in knowns:
+        k["status"] = K.status(k, now)
     asks = [dict(ai[i["key"]][0], title=i["title"]) for i in items + in_maint + expected if ai_pending((ai.get(i["key"]) or [None])[0])]
     with db.connect() as con:
         live_asks = ai_live_pending(con) if MODS["ai"] else []
@@ -631,6 +684,7 @@ def board(request: Request, show: str = ""):
         if t.get("auth"):
             t["spec"]["auth_type"] = t["auth"].get("type")
             t["spec"]["auth_user"] = t["auth"].get("user", "")
+        t.pop("auth", None)  # password / token stay on the server (the board is JSON now, every field reaches the browser)
     days_ = [t["day"] for t in targets if t.get("day") is not None]
     p50s = sorted(t["p50"] for t in targets if t.get("p50"))
     up_stats = {"avg": sum(days_) / len(days_) if days_ else None, "p50": p50s[len(p50s) // 2] if p50s else None,
@@ -652,25 +706,28 @@ def board(request: Request, show: str = ""):
                 tab_sev[t] = i["severity"]
     with db.connect() as con:
         feat = features.state(con, board_base(request, users.policy(con)))
-    tpl = env.get_template("board.html")
-    return tpl.render(feat=feat, items=items, hidden={r["state"]: r["n"] for r in hidden}, extra=extra, xs=xs, show=show,
-                      week=week, week_total=week_total, hosts=hosts, last_run=last_run, now=now,
-                      top_domains=top_domains, crowdsec=crowdsec, vmui="/select/vmui/", collectors=collectors,
-                      pulled=pulled, days=days, resolved_7d=resolved_7d, sev=sev, worst=worst, tab_n=tab_n, tab_sev=tab_sev, running=running,
-                      hosts_ok=sum(1 for h in hosts if h["status"] == "ok"),
-                      bans_now=sum(len(h.get("bans") or []) for h in crowdsec.get("status", [])),
-                      week_max=max([e["n"] for e in week] or [1]), hist=hist, infra=infra, expiries=expiries,
-                      manual_names=manual_names, msg=request.query_params.get("msg", ""),
-                      tab=request.query_params.get("tab", ""), csctl_hosts=CSCTL_HOSTS,
-                      todos=sum(1 for i in items if i["kind"] == "todo"), hosts_missing=hosts_missing,
-                      clean_view=BOARD.get("clean_view") or [], edge_nodes=CSCTL_HOSTS, targets=targets, up_stats=up_stats, tls_targets=tls_t, maint=maint, maint_now=maint_now,
-                      in_maint=in_maint, ai_asks=asks, ai_live=live_asks, knowns=knowns, expected=expected, instatus=bool(INSTATUS and secret("INSTATUS_API_KEY")), ai=ai, viewer_ip=viewer_ip(request),
-                      mods=MODS, bw_on=BW_ON, title=TITLE, host_label=HOST_LABEL, user=request.state.user, role=request.state.role, ai_agent=AI_AGENT,
-                      log_rules=bool(C.CONFIG.get("log_rules")), geoip=geo_provider(),
-                      up_bad=sum(1 for t in targets if t.get("last") and not t["last"]["ok"]), chart_data={"days": days, "volume": volume.get("hours") and {
-                          "t0": volume["hours"][0], "step": 3600, "n": len(volume["hours"]), "kinds": volume["kinds"],
-                          "hosts": volume.get("hosts") or {}}, "edge": safe(edge_series, "24h") if MODS["crowdsec"] else None,
-                          "traffic": safe(traffic_series, "24h") if MODS["traffic"] else None, "events": safe(events_series, "7d"), "nodes": CSCTL_HOSTS})
+    decided = sorted({b["ip"] for h in crowdsec.get("status") or [] for b in h.get("bans") or [] if b.get("ip")})
+    return {"feat": feat, "items": items, "hidden": {r["state"]: r["n"] for r in hidden}, "xs": xs,
+            "week": week, "week_total": week_total, "hosts": hosts, "last_run": last_run, "now": now,
+            "top_domains": top_domains, "crowdsec": crowdsec, "ban_geo": {ip: list(_geo(ip)) for ip in decided[:500]},
+            "vmui": "/select/vmui/", "collectors": collectors, "pulled": pulled, "days": days, "resolved_7d": resolved_7d,
+            "sev": sev, "worst": worst, "tab_n": tab_n, "tab_sev": tab_sev, "running": running,
+            "hosts_ok": sum(1 for h in hosts if h["status"] == "ok"),
+            "bans_now": sum(len(h.get("bans") or []) for h in crowdsec.get("status") or []),
+            "hist": hist, "infra": infra, "expiries": expiries, "manual_names": sorted(manual_names),
+            "csctl_hosts": CSCTL_HOSTS, "todos": sum(1 for i in items if i["kind"] == "todo"), "hosts_missing": hosts_missing,
+            "clean_view": BOARD.get("clean_view") or [], "targets": targets, "up_stats": up_stats, "tls_targets": tls_t,
+            "maint": maint, "maint_now": maint_now, "in_maint": in_maint, "ai_asks": asks, "ai_live": live_asks,
+            "knowns": knowns, "expected": expected, "suppressed": suppressed, "instatus": bool(INSTATUS and secret("INSTATUS_API_KEY")), "ai": ai,
+            "viewer_ip": viewer_ip(request), "mods": MODS, "bw_on": BW_ON, "title": TITLE, "host_label": HOST_LABEL,
+            "user": request.state.user, "role": request.state.role, "ai_agent": AI_AGENT,
+            "log_rules": bool(C.CONFIG.get("log_rules")), "geoip": geo_provider(),
+            "up_bad": sum(1 for t in targets if t.get("last") and not t["last"]["ok"]),
+            "chart_data": {"days": days, "volume": volume.get("hours") and {
+                "t0": volume["hours"][0], "step": 3600, "n": len(volume["hours"]), "kinds": volume["kinds"],
+                "hosts": volume.get("hosts") or {}}, "edge": safe(edge_series, "24h") if MODS["crowdsec"] else None,
+                "traffic": safe(traffic_series, "24h") if MODS["traffic"] else None, "events": safe(events_series, "7d"),
+                "nodes": CSCTL_HOSTS}}
 
 
 # --- time-range series for the board's range buttons (Hour / Day / Week / Month) ----------------
@@ -915,7 +972,7 @@ def series_cached(k, r, tz=None, f=""):
     hit = _cache.get(key)
     if not hit or now - hit[0] > 30:
         if len(_cache) > 200:  # filtered variants pile up; drop the stale ones
-            for old in [c for c, v in _cache.items() if now - v[0] > 30]:
+            for old in [c for c, v in list(_cache.items()) if now - v[0] > 30]:  # list(): other request threads insert
                 _cache.pop(old, None)
         hit = _cache[key] = (now, SERIES[k](r, tz, f) if f else SERIES[k](r, tz))
     return hit[1]
@@ -1042,9 +1099,7 @@ def ai_start(request: Request, key: str = Form(...)):
         if not cur:
             con.execute("INSERT INTO ai_runs (id, key, who, created) VALUES (?, ?, ?, ?)", (rid, key, who(request), now))
             db.history(con, key, "AI started", "", who(request))
-    if request.headers.get("x-want") == "json":  # the board streams the run inline
-        return {"id": rid}
-    return RedirectResponse(f"/ai/{rid}", status_code=303)
+    return {"id": rid}
 
 
 @app.post("/ai/start/bulk")
@@ -1097,9 +1152,7 @@ def ai_decide(request: Request, rid: str = Form(...), decision: str = Form(...))
             db.history(con, r["key"], "AI approved", r["ask"][:300], by)
         else:
             db.history(con, r["key"], "AI denied", r["ask"][:300], by)
-    if request.headers.get("x-want") == "json":
-        return {"id": new}
-    return RedirectResponse("/", status_code=303)
+    return {"id": new}
 
 
 ASK_STATES = ("approved", "denied", "expired")
@@ -1133,9 +1186,7 @@ def ai_ask_decide(request: Request, aid: str = Form(...), decision: str = Form(.
         con.execute("UPDATE ai_asks SET state=?, note=?, decided=?, decided_by=? WHERE id=?",
                     (state, " ".join(note.split())[:500], time.time(), by, aid))
         db.history(con, a["key"], f"AI {state} (live)", (a["action"] or a["tool"])[:300], by)
-    if request.headers.get("x-want") == "json":
-        return {"ok": True, "state": state}
-    return RedirectResponse("/", status_code=303)
+    return {"ok": True, "state": state}
 
 
 @app.get("/api/ai/{rid}")
@@ -1165,14 +1216,6 @@ def ai_status(rid: str):
     with db.connect() as con:
         asks = ai_live_asks(con, d.get("lead") or rid)
     return {**d, "asks": asks, "runner_ok": time.time() - seen < 90, "runner_old": old_runner, "chat": chat_url(rid)}
-
-
-@app.get("/ai/{rid}", response_class=HTMLResponse)
-def ai_wait(rid: str):
-    """Opened in a new tab by the button: live transcript of the run (and a link to the agent's chat UI if configured)."""
-    if not re.fullmatch(r"[0-9a-f-]{36}", rid):
-        raise HTTPException(404)
-    return env.get_template("ai_wait.html").render(rid=rid, chat=chat_url(rid), agent=AI_AGENT, title=TITLE)
 
 
 def runner_auth(request: Request):
@@ -1212,7 +1255,8 @@ async def runner_claim(request: Request):
         for b in briefs:
             con.execute("UPDATE ai_briefs SET state='running' WHERE id=?", (b["id"],))
         rows = [dict(r) for r in con.execute("SELECT id, key, who, grp, approved FROM ai_runs WHERE state='queued' ORDER BY created, rowid")]
-        known_list = [{"text": k["text"], "match": k["match"]} for k in db.knowns(con)]
+        known_list = [{"text": k["text"] + (f" ({K.describe(k)})" if K.describe(k) else "")}
+                      for k in db.knowns(con) if K.status(k) not in ("off", "expired")]
         if not (isinstance(info, dict) and info.get("groups")):
             # runners before 2.6.1 would start one agent session per item: a bulk selection waits for an updated runner
             multi = {g for g, in con.execute("SELECT grp FROM ai_runs WHERE grp!='' GROUP BY grp HAVING COUNT(*) > 1")}
@@ -1471,7 +1515,7 @@ def brief_start(request: Request, k: str = Form(...), r: str = Form("24h"), tz: 
     else:
         prompt = brief_prompt(k, series_cached(k, r, tz if -900 <= tz <= 900 else None, f), r, f)
     with db.connect() as con:
-        kn = db.knowns_text(db.knowns(con))
+        kn = K.text_for_ai(db.knowns(con))
     if kn:
         prompt += ("\n\nKnown facts from the operator (true; don't flag what they explain as a problem, e.g. something "
                    "down on purpose):\n" + kn)
@@ -1654,28 +1698,44 @@ def instatus_update(mid, status, comp_ids, comp_status):
         "statuses": [{"id": c, "status": comp_status} for c in comp_ids]})
 
 
-@app.post("/knowns")
-async def knowns_edit(request: Request):
-    """Add / edit / remove a known (a fact from the operator). Knowns go into AI runs and briefs; one with a match moves
-    the items it covers from Needs action to Expected."""
-    f = await request.form()
-    action, by = f.get("action"), who(request)
-    text, match = " ".join(str(f.get("text") or "").split())[:500], " ".join(str(f.get("match") or "").split())[:120]
+@app.post("/api/knowns")
+def knowns_save(request: Request, b: dict = Body(...)):
+    """Add (no id) or edit a known: {id?, text, rule, action, lower_to, scope, timing, enabled}. See knowns.py."""
+    try:
+        k = K.clean(b)
+    except ValueError as e:
+        return refuse(str(e), "")
     with db.connect() as con:
-        if action in ("add", "edit"):
-            if not text:
-                return back("Write the fact first", "")
-            if action == "edit":
-                con.execute("UPDATE knowns SET text=?, match=? WHERE id=?", (text, match, int(f.get("id") or 0)))
-            else:
-                con.execute("INSERT INTO knowns(text, match, who, created) VALUES(?,?,?,?)", (text, match, by, time.time()))
-            msg = "Saved the known"
-        elif action == "remove":
-            con.execute("DELETE FROM knowns WHERE id=?", (int(f.get("id") or 0),))
-            msg = "Removed the known"
-        else:
-            raise HTTPException(400, "unknown action")
-    return back(msg, "")
+        kid = K.save(con, k, int(b.get("id") or 0) or None, who(request))
+    return {"ok": True, "msg": "Saved the known", "tab": "", "id": kid}
+
+
+@app.post("/api/knowns/{kid}/toggle")
+def knowns_toggle(kid: int, b: dict = Body(...)):
+    with db.connect() as con:
+        con.execute("UPDATE knowns SET enabled=? WHERE id=?", (1 if b.get("on") else 0, kid))
+    return back("Known turned " + ("on" if b.get("on") else "off"), "")
+
+
+@app.delete("/api/knowns/{kid}")
+def knowns_delete(kid: int):
+    with db.connect() as con:
+        con.execute("DELETE FROM knowns WHERE id=?", (kid,))
+        seen = db.kv_get(con, "known_seen", {}) or {}
+        if seen.pop(str(kid), None) is not None:
+            db.kv_set(con, "known_seen", seen)
+    return back("Removed the known", "")
+
+
+@app.post("/api/knowns/preview")
+def knowns_preview(b: dict = Body(...)):
+    """What a draft known would cover right now (open items, last 7 days of events)."""
+    try:
+        k = K.clean({**b, "text": b.get("text") or "preview"})
+    except ValueError as e:
+        return refuse(str(e), "")
+    with db.connect() as con:
+        return K.preview(con, k)
 
 
 @app.post("/maint")
@@ -1689,15 +1749,15 @@ async def maint(request: Request):
                 start = dt.datetime.fromisoformat(f["start"]).timestamp() if f.get("start") else now
                 hours = float(f.get("hours") or 1)
             except ValueError:
-                return back("Bad start time or length", "action")
+                return refuse("Bad start time or length", "action")
             if not target or not 0 < hours <= 24 * 14:
-                return back("Pick a target and a length up to 14 days", "action")
+                return refuse("Pick a target and a length up to 14 days", "action")
             end = start + hours * 3600
             iid, msg = None, ""
             comps = [c for c in f.getlist("comp") if re.fullmatch(r"[a-z0-9]{10,40}", c)]
             if f.get("instatus") and INSTATUS and secret("INSTATUS_API_KEY"):
                 if not comps:
-                    return back("Pick at least one status page component", "action")
+                    return refuse("Pick at least one status page component", "action")
                 try:
                     r = instatus("POST", "/maintenances", {
                         "name": "Scheduled maintenance", "message": INSTATUS_TEXT, "components": comps,
@@ -1717,7 +1777,7 @@ async def maint(request: Request):
             return back(f"Maintenance window added{msg}", "action")
         row = con.execute("SELECT * FROM maint WHERE id=?", (int(f.get("id") or 0),)).fetchone()
         if not row:
-            return back("No such window", "action")
+            return refuse("No such window", "action")
         msg = ""
         if row["instatus_id"]:
             mid, comps = row["instatus_id"].split("|", 1)
@@ -1771,7 +1831,7 @@ def item_do(con, key, action, days, note, by, now):
 def item_action(request: Request, key: str = Form(...), action: str = Form(...), days: int = Form(1),
                 note: str = Form("")):
     if action == "note" and not note.strip():
-        return back("Note is empty")
+        return refuse("Note is empty")
     with db.connect() as con:
         item_do(con, key, action, days, note, who(request), time.time())
     if action == "note":
@@ -1803,13 +1863,13 @@ def items_bulk(request: Request, keys: list[str] = Form(...), action: str = Form
 def todo_add(request: Request, title: str = Form(...), note: str = Form(""), due: str = Form("")):
     title = title.strip()[:200]
     if not title:
-        return back("To-do needs a title")
+        return refuse("To-do needs a title")
     due_ts = None
     if due:
         try:
             due_ts = dt.datetime.fromisoformat(due).replace(hour=23, minute=59).timestamp()  # local end of day
         except ValueError:
-            return back("Bad due date")
+            return refuse("Bad due date")
     key = f"todo:{uuid.uuid4().hex[:10]}"
     sev = "info" if not due_ts or due_ts > time.time() + 86400 else ("warning" if due_ts > time.time() else "error")
     with db.connect() as con:
@@ -1852,14 +1912,14 @@ def unban_one(request, host, ip):
 @app.post("/unban")
 def unban(request: Request, host: str = Form(...), ip: str = Form(...)):
     if not CSCTL_HOSTS and not MODS.get("waf"):
-        return back("No host has the csctl role", "edge")
+        return refuse("No host has the csctl role", "edge")
     return back(unban_one(request, host, ip)[1], "edge")
 
 
 @app.post("/unban/bulk")
 def unban_bulk(request: Request, ips: list[str] = Form(...)):
     if not CSCTL_HOSTS and not MODS.get("waf"):
-        return back("No host has the csctl role", "edge")
+        return refuse("No host has the csctl role", "edge")
     ips = list(dict.fromkeys(i.strip() for i in ips if i.strip()))[:100]
     res = [unban_one(request, "all", i) for i in ips]   # one at a time: each WAF change is its own undoable version
     bad = [m for ok, m in res if not ok]
@@ -1871,24 +1931,25 @@ def unban_bulk(request: Request, ips: list[str] = Form(...)):
 def ban(request: Request, ip: str = Form(...), duration: str = Form("24h")):
     ip_ok = public_ip(ip)
     if not CSCTL_HOSTS and not MODS.get("waf"):
-        return back("No host has the csctl role", "edge")
+        return refuse("No host has the csctl role", "edge")
     if not ip_ok:
-        return back("Only public IPs can be banned", "edge")
+        return refuse("Only public IPs can be banned", "edge")
     if MODS.get("waf"):  # through the WAF ban list: every layer, undoable
         try:
             r = waf_do({"op": "ban_add", "value": ip_ok, "dur": duration, "note": "manual ban"}, who(request))
         except waf.Bad as e:
-            return back(str(e), "edge")
+            return refuse(str(e), "edge")
         return back((f"Banned {ip_ok} for {waf.DUR_TXT.get(duration, duration)}" if r["ok"] else f"Ban {ip_ok} saved, but a layer failed") + f" · {r['result']}", "edge")
     if duration not in ("1h", "4h", "24h", "168h"):
-        return back("Bad duration", "edge")
+        return refuse("Bad duration", "edge")
     res = {h: csctl(h, f"ban {ip_ok} {duration}") for h in CSCTL_HOSTS}
     with db.connect() as con:
         db.add_event(con, "crowdsec", f"Banned {ip_ok} for {duration} from the board", severity="info",
                      detail=f"{who(request)} · " + ", ".join(f"{h}: {'ok' if ok else out}" for h, (ok, out) in res.items()))
     bad = [f"{h}: {out}" for h, (ok, out) in res.items() if not ok]
-    return back(f"Ban {ip_ok} failed on " + "; ".join(bad) if bad else
-                f"Banned {ip_ok} for {duration} on {len(res)} nodes (shows after the next check run)", "edge")
+    if bad:
+        return JSONResponse({"ok": False, "msg": f"Ban {ip_ok} failed on " + "; ".join(bad), "tab": "edge"}, status_code=502)
+    return back(f"Banned {ip_ok} for {duration} on {len(res)} nodes (shows after the next check run)", "edge")
 
 
 # ---- Edge WAF: custom rules, bans, countries/networks, CRS level; every change is applied to both layers and undoable
@@ -2249,7 +2310,7 @@ async def target(request: Request):
     action, kind = f.get("action", ""), f.get("kind", "")
     tab = "up" if kind == "uptime" else "infra"
     if kind not in ("uptime", "tls"):
-        return back("Unknown check type", tab)
+        return refuse("Unknown check type", tab)
     with db.connect() as con:
         db.targets(con, kind)  # seed first, so a config target can't come back
         if action == "remove":
@@ -2262,7 +2323,7 @@ async def target(request: Request):
         if kind == "uptime":
             spec, err = uptime_spec(f)
             if err:
-                return back(err, tab)
+                return refuse(err, tab)
             old = int(f.get("id") or 0)
             prev = con.execute("SELECT spec FROM targets WHERE id=? AND kind='uptime'", (old,)).fetchone() if old else None
             pa = (json.loads(prev["spec"]).get("auth") or {}) if prev else {}
@@ -2277,7 +2338,7 @@ async def target(request: Request):
             host = (f.get("host") or "").strip().lower()
             sni = (f.get("sni") or "").strip().lower() or host
             if not TGT_HOST.match(host) or not TGT_HOST.match(sni):
-                return back("Host / name must be a hostname or IP", tab)
+                return refuse("Host / name must be a hostname or IP", tab)
             try:
                 port = int(f.get("port") or 0)
             except ValueError:
@@ -2294,13 +2355,15 @@ async def target(request: Request):
 @app.post("/expiry")
 def expiry(request: Request, action: str = Form(...), name: str = Form(...), expires: str = Form(""), note: str = Form("")):
     name = name.strip()[:120]
+    if not name or action not in ("add", "remove"):
+        return refuse("Give the expiry a name", "infra")
     with db.connect() as con:
         cur = db.kv_get(con, "manual_expiries", [])
         if action == "add":
             try:
                 exp = dt.datetime.fromisoformat(expires).astimezone().isoformat()
             except ValueError:
-                return back("Bad date", "infra")
+                return refuse("Bad date", "infra")
             cur = [m for m in cur if m["name"] != name] + [{"name": name, "expires": exp, "note": note.strip()[:200]}]
         elif action == "remove":
             cur = [m for m in cur if m["name"] != name]
@@ -2345,7 +2408,7 @@ def update_get():
 
 @app.post("/api/update")
 def update_post(request: Request, body: dict = Body(...)):
-    """op: now | schedule (at = epoch) | cancel | later (24 h) | skip (this version) | auto (on) | check."""
+    """op: now | schedule (at = epoch) | cancel | later (24 h) | skip (this version) | auto (on) | check | rollback."""
     op, now = body.get("op"), time.time()
     with db.connect() as con:
         st = updates.state(con)
@@ -2361,6 +2424,12 @@ def update_post(request: Request, body: dict = Body(...)):
                              "for " + dt.datetime.fromtimestamp(at).strftime("%Y-%m-%d %H:%M"))
             elif op == "cancel":
                 updates.cancel()
+            elif op == "rollback":
+                if not st["updater"]:
+                    raise ValueError("the host update helper isn't running: sudo bash install.sh on the board's VM")
+                prev = updates.request_rollback(who(request))
+                db.kv_set(con, "update_skip", st["current"])   # don't let automatic updates put the bad version straight back
+                db.add_event(con, "updates", f"Rollback to {prev} requested by {who(request)}", f"from {st['current']}")
             elif op == "later":
                 db.kv_set(con, "update_later", now + 86400)
             elif op == "skip":
@@ -2597,14 +2666,18 @@ async def setup_proxy(request: Request, path: str):
 
 @app.get("/api/ipnames")
 def ipnames(ips: str = ""):
-    if time.time() - _ipn["t"] > 600:
-        try:
-            m = C.unifi_ip_names()
-        except Exception:
-            m = {}
-        _ipn["m"] = {**_ipn["m"], **m}
+    if time.time() - _ipn["t"] > 600:   # refresh UniFi names in the background: a down controller must not stall Logs requests
         _ipn["t"] = time.time()
+
+        def _refresh():
+            try:
+                _ipn["m"] = {**_ipn["m"], **C.unifi_ip_names()}
+            except Exception:
+                pass
+        threading.Thread(target=_refresh, daemon=True).start()
     ask = [i for i in list(dict.fromkeys(ips.split(",")))[:60] if i and i not in _ipn["m"] and re.fullmatch(r"[0-9a-fA-F.:]{3,45}", i)]
+    if ask and len(_ipn["m"]) > 20000:   # any caller can add names: keep the cache bounded
+        _ipn["m"], _ipn["t"] = {}, 0.0
     if ask:
         with ThreadPoolExecutor(8) as ex:
             for ip, n in zip(ask, ex.map(_ptr, ask)):
@@ -2633,6 +2706,9 @@ async def logs_proxy(path: str, request: Request):
 
     The board sends LogsQL as one base64url blob (lw=...) so pipes, quotes and words like sudo
     in a query don't look like command injection to a WAF in front of the board (CRS 932/921)."""
+    if ".." in path.split("/") or not re.fullmatch(r"[A-Za-z0-9_./-]*", path) or "//" in path:
+        # the path arrives percent-decoded: /select/..%2Finsert would otherwise reach VictoriaLogs' write API
+        return Response("bad path", status_code=400, media_type="text/plain")
     body = await request.body()
     blob = request.query_params.get("lw")
     if blob is None and body.startswith(b"lw="):
@@ -2650,3 +2726,184 @@ async def logs_proxy(path: str, request: Request):
                                      headers={k: v for k, v in request.headers.items() if k.lower() in ("content-type", "accept")})
     keep = {k: v for k, v in r.headers.items() if k.lower() in ("content-type", "cache-control")}
     return Response(r.content, status_code=r.status_code, headers=keep)
+
+
+# --- themes and extensions (addons.py; same format as Synapse) ----------------------------------------------------
+
+def _owner(request):
+    return request.state.role == "admin"
+
+
+def _need_owner(request):
+    if not _owner(request):
+        raise HTTPException(403, "admins only")
+
+
+def _addon_err(e):
+    return JSONResponse({"error": str(e)}, status_code=getattr(e, "code", 400))
+
+
+@app.on_event("startup")
+def _addons_start():
+    try:
+        addons.reload_all()
+    except Exception as e:
+        print(f"add-ons: {e}", flush=True)
+    addons.watch(_sigs)
+
+
+@app.get("/api/addons")
+def addons_list(request: Request):
+    own = _owner(request)
+    out = {"api": addons.API_VERSION, "version": updates.current(), "safe": addons.safe_mode(),
+           "addons": [addons.view(a, own) for a in addons.addons().values() if own or addons.available(a)]}
+    if own:
+        out["dirs"] = {"builtin": str(addons.builtin_dir()), "user": str(addons.user_dir())}
+    return out
+
+
+@app.get("/api/addons/{aid}/files/{rel:path}")
+def addon_file(aid: str, rel: str, request: Request):
+    a = addons.addons().get(aid)
+    if not a or (not addons.available(a) and not _owner(request)):
+        raise HTTPException(404)
+    f = addons.file_for(a, rel)
+    if not f:
+        raise HTTPException(404)
+    return FileResponse(f, media_type=addons.MIME.get(f.suffix.lower(), "application/octet-stream"),
+                        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache"})
+
+
+def _addon_data_key(request, aid):
+    return f"addon-data:{aid}:{(request.state.account or {}).get('id') or request.state.user or ''}"
+
+
+@app.get("/api/addons/{aid}/data")
+def addon_data_get(aid: str, request: Request):
+    with db.connect() as con:
+        return {"data": db.kv_get(con, _addon_data_key(request, aid), {})}
+
+
+@app.put("/api/addons/{aid}/data")
+async def addon_data_put(aid: str, request: Request):
+    if aid not in addons.addons():
+        return JSONResponse({"error": "no such add-on"}, status_code=404)
+    raw = await request.body()
+    if len(raw) > 256 * 1024:
+        return JSONResponse({"error": "add-on data is limited to 256 KB per user"}, status_code=413)
+    try:
+        data = json.loads(raw or b"{}").get("data")
+    except Exception:
+        return JSONResponse({"error": "expected JSON {data}"}, status_code=400)
+    with db.connect() as con:
+        db.kv_set(con, _addon_data_key(request, aid), data if isinstance(data, dict) else {})
+    return {"ok": True}
+
+
+@app.post("/api/addons/install")
+async def addon_install(request: Request):
+    _need_owner(request)
+    try:
+        if (request.headers.get("content-type") or "").startswith("application/json"):
+            b = await request.json()
+            return {"addon": await asyncio.to_thread(addons.install_git, str(b.get("git") or "").strip(), (b.get("ref") or "").strip() or None)}
+        buf = await request.body()
+        return {"addon": await asyncio.to_thread(addons.install_archive, buf, request.headers.get("x-file-name") or "addon.zip")}
+    except addons.AddonError as e:
+        return _addon_err(e)
+
+
+@app.post("/api/addons/scaffold")
+def addon_scaffold(request: Request, b: dict = Body(...)):
+    _need_owner(request)
+    try:
+        return {"addon": addons.scaffold("theme" if b.get("type") == "theme" else "extension", str(b.get("name") or ""))}
+    except addons.AddonError as e:
+        return _addon_err(e)
+
+
+@app.post("/api/addons/reload")
+def addon_reload(request: Request):
+    _need_owner(request)
+    addons.reload_all()
+    return {"ok": True}
+
+
+@app.post("/api/addons/{aid}/update")
+def addon_update(aid: str, request: Request):
+    _need_owner(request)
+    try:
+        return {"addon": addons.update_addon(aid)}
+    except addons.AddonError as e:
+        return _addon_err(e)
+
+
+@app.patch("/api/addons/{aid}")
+def addon_patch(aid: str, request: Request, b: dict = Body(...)):
+    _need_owner(request)
+    try:
+        return {"addon": addons.patch_addon(aid, b)}
+    except addons.AddonError as e:
+        return _addon_err(e)
+
+
+@app.delete("/api/addons/{aid}")
+def addon_delete(aid: str, request: Request):
+    _need_owner(request)
+    try:
+        addons.remove_addon(aid)
+        return {"ok": True}
+    except addons.AddonError as e:
+        return _addon_err(e)
+
+
+@app.api_route("/api/x/{aid}/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+async def addon_route(aid: str, rest: str, request: Request):
+    try:
+        fn, params, owner_only = addons.route_for(aid, request.method, rest)
+    except addons.AddonError as e:
+        return _addon_err(e)
+    if owner_only and not _owner(request):
+        return JSONResponse({"error": "admins only"}, status_code=403)
+    raw = await request.body()
+    try:
+        body = json.loads(raw) if raw else None
+    except Exception:
+        body = raw.decode("utf-8", "replace")
+    req = {"method": request.method, "path": "/" + rest, "query": dict(request.query_params), "body": body,
+           "user": request.state.user, "role": request.state.role, "headers": {k: v for k, v in request.headers.items() if k.lower() not in ("cookie", "authorization")}}
+    try:
+        r = await addons.call(fn, req, params)
+    except Exception as e:
+        return JSONResponse({"error": f"{type(e).__name__}: {e}"[:400]}, status_code=500)
+    if isinstance(r, Response):
+        return r
+    return JSONResponse(r if r is not None else {"ok": True}, status_code=200)
+
+
+# --- the React web app (web/ → app/static/app at build time) -------------------------------------------------------
+
+WEB = Path(__file__).parent / "static" / "app"
+NOT_SPA = ("api/", "select/", "static/", "setup", "auth/", "healthz")
+
+
+@app.get("/static/app/{path:path}")
+def web_asset(path: str):
+    f = (WEB / path).resolve()
+    if not path or not f.is_relative_to(WEB.resolve()) or not f.is_file():
+        raise HTTPException(404)
+    # Vite fingerprints everything under assets/, so it can be cached for good
+    cache = "public, max-age=31536000, immutable" if path.startswith("assets/") else "no-cache"
+    return FileResponse(f, headers={"Cache-Control": cache})
+
+
+@app.get("/{rest:path}")
+def web_app(rest: str):
+    """Every page (/, /login, /account, /users, /ai/<run>, /settings/…, /x/…) is the same single-page app."""
+    if rest.startswith(NOT_SPA):
+        raise HTTPException(404)
+    index = WEB / "index.html"
+    if not index.is_file():
+        return Response("The web app isn't built: run npm ci && npm run build in web/ (the release zip ships it built).",
+                        status_code=503, media_type="text/plain")
+    return FileResponse(index, headers={"Cache-Control": "no-cache"})

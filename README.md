@@ -75,6 +75,8 @@ resolve. Also: an **Events** timeline, a **Hosts** view of log ingest per host, 
 (any query can become an alert rule), maintenance windows that silence what they cover, knowns (facts you tell the board, e.g. "down on purpose", that the AI treats as true), GeoIP, and updates you approve. **Users** come as
 admins or view-only auditors, with MFA and sign-in through Google, Microsoft, Discord, GitHub or any OpenID Connect provider.
 
+**🎨 Look and add-ons.** The same React + Fluent UI shell as Synapse: app bar, sidebar, command palette (Ctrl K), right-click menus, light/dark, accent and density. Themes and extensions use Synapse's add-on format, so a theme works in both apps, and extensions can add pages, sidebar entries, commands and Python server routes. See [docs/addons.md](docs/addons.md). Updates run from Settings, with progress stages and a one-click rollback.
+
 Everything else is a **module**. The setup groups modules into **monitors**; pick only what you use. A module that's
 off runs no collectors, makes no outbound calls and needs no secrets.
 
@@ -366,7 +368,9 @@ The full source is in this repo; each release tarball is built from it with `too
 
 | Path | What |
 |---|---|
-| `app/` | board (FastAPI) + worker (collectors) |
+| `app/` | board (FastAPI) + worker (collectors); `app/static/app` is the built web app |
+| `web/` | web app source (React + Fluent UI v9, Vite); release tarballs ship it prebuilt |
+| `addons/` | built-in themes (Paper, Terminal); your add-ons live in `data/addons/` |
 | `installer/` | the web setup (stdlib HTTP server + one page) |
 | `install.sh`, `update.sh` | installer bootstrap, host updater |
 | `config/config.example.yaml` | every setting, commented; `setup.py init` copies it to `config/config.yaml` |
@@ -374,7 +378,7 @@ The full source is in this repo; each release tarball is built from it with `too
 | `data/` | board database, GeoIP files, SSH known_hosts |
 | `remote/` | scripts for the machines being watched: Linux, CrowdSec, Windows |
 | `ai-runner/` | optional "Resolve with AI" runner |
-| `docs/` | network gear, reverse proxy, webhook, remote access |
+| `docs/` | network gear, reverse proxy, webhook, remote access, add-ons |
 | `setup.py` | init, password, secrets, modules, check, render |
 | `tools/release.sh` | builds the release assets into `dist/` |
 

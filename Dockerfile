@@ -7,7 +7,7 @@ ARG WITH_TRIVY=0
 # empty = latest release; pin e.g. v0.67.0
 ARG TRIVY_VERSION=
 
-RUN apt-get update && apt-get install -y --no-install-recommends openssh-client ca-certificates curl tini iputils-ping \
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-client ca-certificates curl tini iputils-ping git \
  && rm -rf /var/lib/apt/lists/* \
  && if [ "$WITH_TRIVY" = 1 ]; then \
       curl -fsSL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin $TRIVY_VERSION; \
@@ -18,7 +18,10 @@ COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
 
 COPY app/ /app/
+# app/static/app is the prebuilt React app (release tarballs carry it; from a git checkout run `npm ci && npm run build` in web/)
+RUN test -f /app/static/app/index.html || { echo "app/static/app missing: build web/ first (tools/release.sh does it)" >&2; exit 1; }
 COPY VERSION /app/VERSION
+COPY addons/ /app/builtin-addons/
 COPY installer/schema.py /app/featureschema.py
 COPY ai-runner/runner.py /app/ai_runner.py
 COPY remote/linux/logwatch-wafctl remote/linux/logwatch-nfwafctl /app/

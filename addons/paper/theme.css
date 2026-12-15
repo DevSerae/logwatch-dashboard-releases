@@ -1,0 +1,8 @@
+/* Paper: everything is scoped to html[data-addon-theme='paper']. */
+html[data-addon-theme='paper'] { --paper-font: 'Iowan Old Style', 'Charter', 'Georgia', 'Cambria', serif; }
+html[data-addon-theme='paper'][style*='--paper-serif: 1'] .thread .md { font-family: var(--paper-font); font-size: 1.07em; line-height: 1.7; }
+html[data-addon-theme='paper']:not(.wide) .thread-inner, html[data-addon-theme='paper']:not(.wide) .composer-dock > div { max-width: var(--paper-width, 720px); }
+html[data-addon-theme='paper'] .thread .md a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+html[data-addon-theme='paper'] .side { border-right: 1px solid var(--stroke); }
+html[data-addon-theme='paper'] .composer { box-shadow: 0 1px 0 rgba(0, 0, 0, .04), 0 0 0 1px var(--stroke2) !important; }
+html[data-addon-theme='paper'] .md code { background: rgba(80, 60, 30, .07); }

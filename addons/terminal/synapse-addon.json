@@ -1,0 +1,67 @@
+{
+  "id": "terminal",
+  "name": "Terminal",
+  "version": "1.0.0",
+  "type": "theme",
+  "apps": [
+    "synapse",
+    "logwatch"
+  ],
+  "description": "Dark, monospaced and square: green-on-charcoal like a console.",
+  "author": "Synapse",
+  "icon": ">_",
+  "engines": {
+    "synapse": ">=0.9.0",
+    "logwatch": ">=4.0.0"
+  },
+  "api": 1,
+  "styles": [
+    "theme.css"
+  ],
+  "theme": {
+    "modes": [
+      "dark"
+    ],
+    "accent": "#4ec97a",
+    "palette": {
+      "dark": {
+        "bg": "#0c0f0d",
+        "side": "#101411",
+        "panel": "#141a16",
+        "panel2": "#1a221c",
+        "hover": "#1f2922",
+        "line": "#1d261f",
+        "line2": "#2a372d",
+        "text": "#d6e6da",
+        "dim": "#93ab99",
+        "mute": "#5f7565"
+      }
+    },
+    "vars": {
+      "all": {
+        "--ui": "var(--mono)",
+        "--r": "2px"
+      }
+    }
+  },
+  "settings": [
+    {
+      "key": "radius",
+      "label": "Corner radius",
+      "type": "number",
+      "default": 2,
+      "min": 0,
+      "max": 12,
+      "var": "--r",
+      "unit": "px"
+    },
+    {
+      "key": "scanlines",
+      "label": "Faint scanlines",
+      "type": "boolean",
+      "default": false,
+      "var": "--term-scan",
+      "hint": "A very light line pattern on the background."
+    }
+  ]
+}

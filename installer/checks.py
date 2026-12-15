@@ -11,7 +11,7 @@ import subprocess
 import httpx
 
 from . import configio
-from .configio import csv, dget, lines, parse_hosts, parse_lines, setup
+from .configio import dget, parse_hosts, parse_lines, setup
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 

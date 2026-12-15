@@ -1,0 +1,66 @@
+{
+  "id": "paper",
+  "name": "Paper",
+  "version": "1.0.0",
+  "type": "theme",
+  "apps": [
+    "synapse",
+    "logwatch"
+  ],
+  "description": "Warm light theme with serif reading text, roomy margins and ink-blue links.",
+  "author": "Synapse",
+  "icon": "\u00b6",
+  "engines": {
+    "synapse": ">=0.9.0",
+    "logwatch": ">=4.0.0"
+  },
+  "api": 1,
+  "styles": [
+    "theme.css"
+  ],
+  "theme": {
+    "modes": [
+      "light"
+    ],
+    "accent": "#2f5d8a",
+    "palette": {
+      "light": {
+        "bg": "#f4efe6",
+        "side": "#efe8dc",
+        "panel": "#fbf8f2",
+        "panel2": "#f1ebe0",
+        "hover": "#e9e1d3",
+        "line": "#e2d8c7",
+        "line2": "#d3c6b0",
+        "text": "#2b2722",
+        "dim": "#5a5148",
+        "mute": "#8a7f72"
+      }
+    },
+    "vars": {
+      "all": {
+        "--r": "6px"
+      }
+    }
+  },
+  "settings": [
+    {
+      "key": "serif",
+      "label": "Serif reading text",
+      "type": "boolean",
+      "default": true,
+      "var": "--paper-serif",
+      "hint": "Replies use a book serif; menus stay sans."
+    },
+    {
+      "key": "width",
+      "label": "Reading width",
+      "type": "number",
+      "default": 720,
+      "min": 560,
+      "max": 1100,
+      "unit": "px",
+      "var": "--paper-width"
+    }
+  ]
+}

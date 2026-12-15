@@ -51,7 +51,7 @@ def agent_cmd(state, h):
 def _agent_hosts(state, role):
     hs = [h for h in host_roles(state).values() if role in h["roles"]]
     if not hs:
-        return f"_Add hosts above first._\n"
+        return "_Add hosts above first._\n"
     out = ""
     for h in hs:
         out += f"\n**{h['name']}** ({h['address']}), as root:\n```\n{fetch_linux()}\n{agent_cmd(state, h)}\n" \

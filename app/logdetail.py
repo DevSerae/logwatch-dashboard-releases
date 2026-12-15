@@ -9,7 +9,6 @@ import datetime as dt
 import ipaddress
 import json
 import re
-from collections import Counter
 
 from common import iso, vl, vl_ts
 from geo import geo

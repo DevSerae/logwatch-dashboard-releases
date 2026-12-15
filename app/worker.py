@@ -49,15 +49,19 @@ def loop(name, fn, every, trigger):
     with db.connect() as con:
         last = db.kv_get(con, f"job:{name}", 0)
     while True:
-        if time.time() - last >= every or (trigger and trigger()):
-            last = time.time()
-            try:
-                fn()
-            except Exception:
-                print(f"[{name}] failed", file=sys.stderr, flush=True)
-                traceback.print_exc()
-            with db.connect() as con:
-                db.kv_set(con, f"job:{name}", last)
+        try:   # a locked DB in the trigger or the bookkeeping must not end the thread (and with it the worker)
+            if time.time() - last >= every or (trigger and trigger()):
+                last = time.time()
+                try:
+                    fn()
+                except Exception:
+                    print(f"[{name}] failed", file=sys.stderr, flush=True)
+                    traceback.print_exc()
+                with db.connect() as con:
+                    db.kv_set(con, f"job:{name}", last)
+        except Exception:
+            print(f"[{name}] scheduler error", file=sys.stderr, flush=True)
+            traceback.print_exc()
         time.sleep(5)
 
 

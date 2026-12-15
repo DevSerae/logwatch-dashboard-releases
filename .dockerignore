@@ -12,3 +12,4 @@ remote/
 !remote/linux/logwatch-nfwafctl
 docs/
 *.zip
+web/
